@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+pydantic
+psycopg[binary]
+pgvector
+redis
+mcp
+prometheus-client
+httpx
+fastembed

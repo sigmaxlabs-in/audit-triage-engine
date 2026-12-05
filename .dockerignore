@@ -1,0 +1,11 @@
+.env
+.env.*
+.git
+__pycache__/
+*.pyc
+.venv/
+.opencode/
+.vscode/
+docs/
+evals/
+tests/
