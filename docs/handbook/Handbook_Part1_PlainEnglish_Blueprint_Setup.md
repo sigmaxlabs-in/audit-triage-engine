@@ -151,3 +151,13 @@ cp .env.example .env
 1. **Zero External Doc Hunting:** Every day in Part 2 starts with a **15-Minute Plain-English Mini-Lesson** that teaches you the exact concept and Python syntax patterns right on the page.
 2. **Write Every Line Yourself:** You will see exact function names, inputs, and step-by-step instructions—never copy-paste boilerplate—so you truly own the code.
 3. **The 15-Minute Rule:** If you hit a Python error or Docker issue and cannot solve it in 15 minutes, stop guessing and ask for a targeted diagnosis of that exact error message.
+* **All Plain-English Cheat Sheets:** https://nicnonac.com/guides/
+* **Day 1 (Docker Compose):** https://docs.docker.com/compose/
+* **Day 2 (Postgres & pgvector):** https://www.postgresql.org/docs/16/datatype.html · https://github.com/pgvector/pgvector
+* **Day 3–4 (FastAPI Headers & Dependencies):** https://fastapi.tiangolo.com/tutorial/header-params/ · https://fastapi.tiangolo.com/tutorial/dependencies/
+* **Day 5–7 (Redis Python Client):** https://redis.io/docs/latest/develop/connect/clients/python/
+* **Day 8–11 (Hybrid RAG & Postgres FTS):** https://github.com/pgvector/pgvector-python · https://www.postgresql.org/docs/16/textsearch-controls.html
+* **Day 12–14 (FastMCP & MCP Python SDK):** https://github.com/PrefectHQ/fastmcp · https://github.com/modelcontextprotocol/python-sdk
+* **Day 15–18 (Pydantic V2 Validators):** https://pydantic.dev/docs/validation/latest/concepts/validators/
+* **Day 19–21 (Prometheus Python Client):** https://github.com/prometheus/client_python
+* **Day 22–28 (GitHub Actions CI & AWS AIF-C01):** https://docs.github.com/en/actions/get-started/quickstart · https://aws.amazon.com/certification/certified-ai-practitioner/
