@@ -1,0 +1,9 @@
+{
+  "$schema": "https://opencode.ai",
+  "model": "opencode/deepseek-v4.1-flash-free",
+  "small_model": "opencode/nemotron-3.5-lightning-free",
+  "default_agent": "mentor",
+  "instructions": [
+    "docs/handbook/Handbook_Part1_PlainEnglish_Blueprint_Setup.md"
+  ]
+}
