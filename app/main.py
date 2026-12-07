@@ -4,9 +4,10 @@ import uuid
 from contextlib import asynccontextmanager
 
 import redis
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.auth import get_current_role, validate_api_keys
 from app.db import get_conn, init_db, log_audit_event
 
 
@@ -18,6 +19,7 @@ redis_client = redis.Redis.from_url(
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     try:
+        validate_api_keys()
         for attempt in range(5):
             try:
                 init_db()
@@ -69,7 +71,10 @@ def health():
 
 
 @app.post("/v1/tickets", status_code=201)
-def create_ticket(payload: TicketCreate):
+def create_ticket(
+    payload: TicketCreate,
+    role: str = Depends(get_current_role),
+):
     ticket_id = uuid.uuid4()
     idempotency_key = str(uuid.uuid4())
     conn = get_conn()
@@ -95,7 +100,7 @@ def create_ticket(payload: TicketCreate):
             ticket_id,
             None,
             "RECEIVED",
-            "api_gateway",
+            role,
             {"service": payload.service_name},
         )
         conn.commit()
@@ -109,7 +114,10 @@ def create_ticket(payload: TicketCreate):
 
 
 @app.get("/v1/tickets/{ticket_id}")
-def get_ticket(ticket_id: uuid.UUID):
+def get_ticket(
+    ticket_id: uuid.UUID,
+    _role: str = Depends(get_current_role),
+):
     conn = get_conn()
     try:
         with conn.cursor() as cur:

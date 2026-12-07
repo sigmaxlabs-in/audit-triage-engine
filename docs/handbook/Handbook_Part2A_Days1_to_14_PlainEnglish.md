@@ -114,25 +114,30 @@ docker compose exec db psql -U postgres -d triage -c "\dt"
 #### 1. Plain-English Mini-Lesson (15 Min)
 * **Everyday Analogy:** **Authentication** (`401 Unauthorized`) is the security guard at the building lobby checking if you have a valid employee badge (`X-API-Key`). **Authorization / RBAC** (`403 Forbidden`) is the keycard reader on the vault door—even with a valid badge, a regular clerk (`submitter`) cannot unlock the manager's approval door (`approver`).
 * **FastAPI Dependency Injection (`Depends`):**
-  * Instead of copy-pasting key-checking code into every endpoint, FastAPI lets you write one security function `get_current_role(x_api_key: str = Header(...))` and attach it to any route using `role: str = Depends(get_current_role)`.
+  * Instead of copy-pasting key-checking code into every endpoint, FastAPI lets you write one security function `get_current_role(x_api_key: str | None = Header(None, alias="X-API-Key"))` and attach it to any route using `role: str = Depends(get_current_role)`.
 
 #### 2. Build It Yourself — Micro-Steps (40 Min)
-1. Open `app/auth.py` and import `Header`, `HTTPException`, and `Depends` from `fastapi`.
-2. Write `get_current_role(x_api_key: str = Header(..., alias="X-API-Key")) -> str`:
-   * Compare `x_api_key` against `os.getenv("SUBMITTER_API_KEY")` -> return `"submitter"`.
-   * Compare `x_api_key` against `os.getenv("APPROVER_API_KEY")` -> return `"approver"`.
-   * Otherwise raise `HTTPException(status_code=401, detail="Invalid or missing X-API-Key")`.
+1. Open `app/auth.py` and import `Header`, `HTTPException`, and `Depends` from `fastapi`, plus `os` and `secrets`. Do not import from `app.main`.
+2. Write `get_current_role(x_api_key: str | None = Header(None, alias="X-API-Key")) -> str`:
+   * Return `401` with `WWW-Authenticate: X-API-Key` when the header is missing or invalid.
+   * Compare the supplied key with each configured role key using `secrets.compare_digest`; never include the key in an error or log.
+   * Return `"submitter"` or `"approver"` for a valid key.
 3. Write `require_approver(role: str = Depends(get_current_role)) -> str`:
    * If `role != "approver"`, raise `HTTPException(status_code=403, detail="Approver role required")`. Return `role`.
-4. Update `POST /v1/tickets` and `GET /v1/tickets/{ticket_id}` in `app/main.py` to accept `role: str = Depends(get_current_role)` and pass `actor=role` into `log_audit_event(...)`.
+4. Validate at startup that `SUBMITTER_API_KEY` and `APPROVER_API_KEY` are both set and distinct. Add `role: str = Depends(get_current_role)` to both `POST /v1/tickets` and `GET /v1/tickets/{ticket_id}`, and pass `actor=role` into `log_audit_event(...)`.
+
+   **Authentication decision:** A missing key is a valid request with missing credentials, not malformed input, so it returns `401` (not FastAPI's default `422`) and advertises the expected auth scheme with `WWW-Authenticate`.
 
 #### 3. Done Check (5 Min)
 Test both rejection and acceptance in your terminal:
 ```bash
-# Should return 401 or 422 (missing header)
+# Should return 401 with WWW-Authenticate: X-API-Key
 curl -i -X POST http://localhost:8000/v1/tickets -H "Content-Type: application/json" -d '{"service_name":"billing","description":"Database connection pool exhausted"}'
 
-# Should return 201 Created
+# Should return 401
+curl -i -X POST http://localhost:8000/v1/tickets -H "Content-Type: application/json" -H "X-API-Key: nope" -d '{"service_name":"billing","description":"Database connection pool exhausted"}'
+
+# Should return 201 Created and write "submitter" as the audit actor
 curl -i -X POST http://localhost:8000/v1/tickets -H "Content-Type: application/json" -H "X-API-Key: sub-key-123" -d '{"service_name":"billing","description":"Database connection pool exhausted"}'
 ```
 
