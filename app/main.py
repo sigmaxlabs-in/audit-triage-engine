@@ -1,2 +1,144 @@
-from fastapi import FastAPI
-app = FastAPI()
+import asyncio
+import os
+import uuid
+from contextlib import asynccontextmanager
+
+import redis
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.db import get_conn, init_db, log_audit_event
+
+
+redis_client = redis.Redis.from_url(
+    os.getenv("REDIS_URL", "redis://redis:6379/0")
+)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        for attempt in range(5):
+            try:
+                init_db()
+                break
+            except Exception:
+                if attempt == 4:
+                    raise
+                await asyncio.sleep(1)
+        yield
+    finally:
+        redis_client.close()
+
+
+app = FastAPI(title="Audit Triage Engine", lifespan=lifespan)
+
+
+class TicketCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    service_name: str = Field(min_length=2)
+    description: str = Field(min_length=10)
+
+
+@app.get("/health")
+def health():
+    db_conn = None
+    try:
+        db_conn = get_conn()
+        with db_conn.cursor() as cur:
+            cur.execute("SELECT 1")
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={"status": "degraded", "db": "disconnected", "redis": "unknown"},
+        ) from exc
+    finally:
+        if db_conn is not None:
+            db_conn.close()
+
+    try:
+        redis_client.ping()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={"status": "degraded", "db": "connected", "redis": "disconnected"},
+        ) from exc
+
+    return {"status": "ok", "db": "connected", "redis": "connected"}
+
+
+@app.post("/v1/tickets", status_code=201)
+def create_ticket(payload: TicketCreate):
+    ticket_id = uuid.uuid4()
+    idempotency_key = str(uuid.uuid4())
+    conn = get_conn()
+
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO tickets
+                    (id, idempotency_key, service_name, description, status)
+                VALUES (%s, %s, %s, %s, %s)
+                """,
+                (
+                    ticket_id,
+                    idempotency_key,
+                    payload.service_name,
+                    payload.description,
+                    "RECEIVED",
+                ),
+            )
+        log_audit_event(
+            conn,
+            ticket_id,
+            None,
+            "RECEIVED",
+            "api_gateway",
+            {"service": payload.service_name},
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    return {"ticket_id": str(ticket_id), "status": "RECEIVED"}
+
+
+@app.get("/v1/tickets/{ticket_id}")
+def get_ticket(ticket_id: uuid.UUID):
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, idempotency_key, service_name, description, status,
+                       triage_result, created_at
+                FROM tickets
+                WHERE id = %s
+                """,
+                (ticket_id,),
+            )
+            ticket = cur.fetchone()
+
+            if ticket is None:
+                raise HTTPException(status_code=404, detail="Ticket not found")
+
+            cur.execute(
+                """
+                SELECT event_id, ticket_id, from_state, to_state, actor,
+                       details, created_at
+                FROM audit_events
+                WHERE ticket_id = %s
+                ORDER BY created_at ASC, event_id ASC
+                """,
+                (ticket_id,),
+            )
+            audit_events = cur.fetchall()
+    finally:
+        conn.close()
+
+    return {"ticket": ticket, "audit_events": audit_events}

@@ -98,7 +98,9 @@ docker compose exec db psql -U postgres -d triage -c "\dt"
    * Insert the ticket into `tickets` with `status="RECEIVED"`.
    * Call `log_audit_event(conn, ticket_id, None, "RECEIVED", "api_gateway", {"service": payload.service_name})`.
    * Commit and return `{"ticket_id": str(ticket_id), "status": "RECEIVED"}`.
-5. Create `GET /v1/tickets/{ticket_id}`: query `tickets` by `id` (return `404` if missing), query all matching rows from `audit_events` ordered by `created_at ASC`, and return both together.
+5. Create `GET /v1/tickets/{ticket_id}`: query `tickets` by `id` (return `404` if missing), query all matching rows from `audit_events` ordered by `created_at ASC, event_id ASC`, and return both together.
+
+   **Audit ordering note:** PostgreSQL `NOW()` returns the transaction start time, so events inserted in one transaction can share the same `created_at`. `event_id` makes tied rows return in a stable order, but UUID order is not insertion order. For a true append sequence, add a monotonic `BIGSERIAL` event number in the later audit-log schema migration and order by it.
 
 #### 3. Done Check (5 Min)
 1. Open `http://localhost:8000/docs` in your Ubuntu browser.
