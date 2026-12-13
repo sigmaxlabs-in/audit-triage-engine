@@ -4,7 +4,7 @@ import uuid
 from contextlib import asynccontextmanager
 
 import redis
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.auth import get_current_role, validate_api_keys
@@ -73,19 +73,40 @@ def health():
 @app.post("/v1/tickets", status_code=201)
 def create_ticket(
     payload: TicketCreate,
+    response: Response,
+    idempotency_key: str = Header(..., alias="Idempotency-Key"),
     role: str = Depends(get_current_role),
 ):
     ticket_id = uuid.uuid4()
-    idempotency_key = str(uuid.uuid4())
     conn = get_conn()
 
     try:
         with conn.cursor() as cur:
             cur.execute(
                 """
+                SELECT id, status
+                FROM tickets
+                WHERE idempotency_key = %s
+                """,
+                (idempotency_key,),
+            )
+            existing_ticket = cur.fetchone()
+
+            if existing_ticket is not None:
+                response.status_code = 200
+                response.headers["X-Idempotent-Replay"] = "true"
+                return {
+                    "ticket_id": str(existing_ticket["id"]),
+                    "status": existing_ticket["status"],
+                }
+
+            cur.execute(
+                """
                 INSERT INTO tickets
                     (id, idempotency_key, service_name, description, status)
                 VALUES (%s, %s, %s, %s, %s)
+                ON CONFLICT (idempotency_key) DO NOTHING
+                RETURNING id
                 """,
                 (
                     ticket_id,
@@ -95,6 +116,25 @@ def create_ticket(
                     "RECEIVED",
                 ),
             )
+            inserted_ticket = cur.fetchone()
+
+            if inserted_ticket is None:
+                cur.execute(
+                    """
+                    SELECT id, status
+                    FROM tickets
+                    WHERE idempotency_key = %s
+                    """,
+                    (idempotency_key,),
+                )
+                existing_ticket = cur.fetchone()
+                response.status_code = 200
+                response.headers["X-Idempotent-Replay"] = "true"
+                return {
+                    "ticket_id": str(existing_ticket["id"]),
+                    "status": existing_ticket["status"],
+                }
+
         log_audit_event(
             conn,
             ticket_id,
