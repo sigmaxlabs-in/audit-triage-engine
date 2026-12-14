@@ -20,6 +20,7 @@ from app.rag import hybrid_search
 
 
 ATTEMPT_PATTERN = re.compile(r"^attempt=(\d+)/\d+ outcome=([^\s]+)", re.MULTILINE)
+CASE_DELAY_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,7 @@ class MeasurementRow:
     attempt_count: int | None
     final_reason: str
     latency_seconds: float | None
+    retry_after_seconds: float | None
     severity: str | None
     confidence_score: float | None
     recommended_action: str | None
@@ -201,6 +203,7 @@ def measure_case(case: MeasurementCase, index: int) -> MeasurementRow:
         attempt_count=max(attempt for attempt, _ in attempts),
         final_reason=outcome.reason,
         latency_seconds=latency,
+        retry_after_seconds=outcome.retry_after_seconds,
         severity=severity,
         confidence_score=confidence_score,
         recommended_action=recommended_action,
@@ -219,6 +222,7 @@ def harness_error_row(case: MeasurementCase, error: Exception) -> MeasurementRow
         attempt_count=None,
         final_reason=f"harness_error: {detail}",
         latency_seconds=None,
+        retry_after_seconds=None,
         severity=None,
         confidence_score=None,
         recommended_action=None,
@@ -231,7 +235,11 @@ def harness_error_row(case: MeasurementCase, error: Exception) -> MeasurementRow
 
 def measure_cases(
     cases: tuple[MeasurementCase, ...] = CASES,
+    case_delay_seconds: float = CASE_DELAY_SECONDS,
 ) -> list[MeasurementRow]:
+    if case_delay_seconds < 0:
+        raise ValueError("case_delay_seconds must be non-negative")
+
     rows = []
     for index, case in enumerate(cases, start=1):
         try:
@@ -239,6 +247,10 @@ def measure_cases(
         except Exception as exc:
             row = harness_error_row(case, exc)
         rows.append(row)
+        if index < len(cases):
+            delay = max(case_delay_seconds, row.retry_after_seconds or 0.0)
+            if delay:
+                time.sleep(delay)
     return rows
 
 
@@ -264,11 +276,11 @@ def print_results(rows: list[MeasurementRow], measured_at_utc: str) -> None:
         f"measured_at_utc={measured_at_utc}"
     )
     print(
-        "| Case | First outcome | Attempts | Final reason | Severity | "
-        "Confidence | Recommended action | Latency (s) | Evidence SOP IDs | "
+        "| Case | First outcome | Attempts | Final reason | Retry-After (s) | "
+        "Severity | Confidence | Recommended action | Latency (s) | Evidence SOP IDs | "
         "Cited SOP IDs | Citations subset? |"
     )
-    print("|---|---|---:|---|---|---:|---|---:|---|---|---|")
+    print("|---|---|---:|---|---:|---|---:|---|---:|---|---|---|")
     for row in rows:
         attempt_count = (
             str(row.attempt_count) if row.attempt_count is not None else "-"
@@ -278,9 +290,15 @@ def print_results(rows: list[MeasurementRow], measured_at_utc: str) -> None:
             if row.latency_seconds is not None
             else "-"
         )
+        retry_after = (
+            f"{row.retry_after_seconds:.3f}"
+            if row.retry_after_seconds is not None
+            else "-"
+        )
         print(
             f"| {row.label} | {row.first_outcome} | {attempt_count} | "
-            f"{display_text(row.final_reason)} | {row.severity or '-'} | "
+            f"{display_text(row.final_reason)} | {retry_after} | "
+            f"{row.severity or '-'} | "
             f"{row.confidence_score if row.confidence_score is not None else '-'} | "
             f"{display_text(row.recommended_action)} | {latency} | "
             f"{display_ids(row.evidence_sop_ids)} | "

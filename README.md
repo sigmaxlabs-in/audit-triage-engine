@@ -43,7 +43,7 @@ The diagram is retained from the handbook as a target blueprint. Its `FastMCP` l
 
 | Result | Verified value | Reproduce it |
 |---|---:|---|
-| Hybrid SOP retrieval | Recall@3: **10/10 (100%)** | `docker compose exec -T api python scripts/test_rag.py` |
+| Hybrid SOP retrieval | Recall@3: **10/10 (100%)**; top-3 results had unique SOP IDs in **10/10 queries** | `docker compose exec -T api python scripts/test_rag.py` |
 | Offline triage checker | **10/10 groups, exit 0** | `docker compose exec -T api python scripts/check_triage.py` |
 | Indexed SOP chunks | **20** | `docker compose exec -T db psql -U postgres -d triage -c "SELECT COUNT(*) FROM sop_chunks;"` |
 | Embedding dimensions | **384** | `docker compose exec -T db psql -U postgres -d triage -c "SELECT MIN(vector_dims(embedding)), MAX(vector_dims(embedding)) FROM sop_chunks WHERE embedding IS NOT NULL;"` |
@@ -62,10 +62,10 @@ The API runs `init_db()` during startup; it performs schema/migration writes and
 |---|---:|---|
 | First-attempt schema pass rate | Not measured; the ten-ticket run is pending | **Target trigger:** investigate prompt quality below 80%; not a measured baseline |
 | JSON-fence rate | Not measured; the ten-ticket run is pending | Observe before changing the prompt; reject fences and fix the prompt rather than stripping them |
-| Provider transport behavior | One successful live call reported; failure distribution not measured; offline retry classes are covered | At most 3 total attempts; retry timeout/408/429/5xx with short backoff; fail fast for missing key/auth/other terminal 4xx |
+| Provider transport behavior | Prior user-reported ten-case run: free-tier quota interference on 4 cases; post-fix live run not performed | 429 returns immediately as `llm_rate_limited` with parsed `Retry-After`; recognized exhausted-quota errors return `llm_quota_exhausted`; worker requeue is not implemented yet |
 | Context-ready to validated-decision p95 | Not measured | **Target:** <8 seconds; API intake has a separate <100 ms objective |
 
-Run the opt-in ten-ticket live measurement with `docker compose exec -T api python scripts/measure_triage.py`. It sends synthetic descriptions and retrieved SOP context to the configured provider, makes no ticket or audit writes, and may make up to 30 provider requests across retries. The output includes the model, UTC measurement time, per-case outcomes, citation/evidence checks, and latency percentiles. Treat one run as a smoke measurement, not a benchmark.
+Run the opt-in ten-ticket live measurement with `docker compose exec -T api python scripts/measure_triage.py`. It sends synthetic descriptions and retrieved SOP context to the configured provider, makes no ticket or audit writes, and may make up to 30 provider requests across retries. It waits 10 seconds between cases or longer when the provider supplies `Retry-After`; the production triage path returns quota/rate-limit outcomes without sleeping, and the not-yet-built worker must use these signals for deferred requeue. The output includes the model, UTC measurement time, per-case outcomes, citation/evidence checks, and latency percentiles. Treat one run as a smoke measurement, not a benchmark.
 
 The runner continues after a per-case harness error and prints a `harness_error` row. Such rows count as unsuccessful in the rates but have unknown attempt counts and are excluded from latency percentiles.
 

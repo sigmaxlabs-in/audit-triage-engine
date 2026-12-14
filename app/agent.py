@@ -1,8 +1,11 @@
 import json
+import math
 import os
 import sys
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from json import JSONDecodeError
 from typing import Any, Callable, Literal
 
@@ -23,6 +26,53 @@ LLM_MAX_ATTEMPTS = 3
 LLM_RETRY_BACKOFF_SECONDS = 0.25
 
 
+def parse_retry_after(
+    value: str | None, now: datetime | None = None
+) -> float | None:
+    if not value:
+        return None
+
+    raw_value = value.strip()
+    if not raw_value:
+        return None
+
+    try:
+        delay = float(raw_value)
+    except ValueError:
+        try:
+            retry_at = parsedate_to_datetime(raw_value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=timezone.utc)
+        current_time = now or datetime.now(timezone.utc)
+        if current_time.tzinfo is None:
+            current_time = current_time.replace(tzinfo=timezone.utc)
+        delay = max(0.0, (retry_at - current_time).total_seconds())
+
+    if not math.isfinite(delay) or delay < 0:
+        return None
+    return delay
+
+
+def _provider_error_codes(response: httpx.Response) -> set[str]:
+    try:
+        payload = response.json()
+    except (JSONDecodeError, UnicodeDecodeError):
+        return set()
+    if not isinstance(payload, dict):
+        return set()
+    error = payload.get("error")
+    if not isinstance(error, dict):
+        return set()
+    values = (error.get("code"), error.get("type"))
+    return {
+        value.strip().casefold()
+        for value in values
+        if isinstance(value, str) and value.strip()
+    }
+
+
 class TriageDecision(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
@@ -38,10 +88,16 @@ class TriageDecision(BaseModel):
 class TriageOutcome:
     decision: TriageDecision | None
     reason: str
+    retry_after_seconds: float | None = None
 
     def __post_init__(self) -> None:
         if (self.decision is None) == (self.reason == "ok"):
             raise ValueError("reason must be 'ok' exactly when decision is present")
+        if self.retry_after_seconds is not None and (
+            not math.isfinite(self.retry_after_seconds)
+            or self.retry_after_seconds < 0
+        ):
+            raise ValueError("retry_after_seconds must be finite and non-negative")
 
 
 class NoEvidenceError(ValueError):
@@ -67,10 +123,17 @@ class LLMConfigurationError(RuntimeError):
 class LLMTransportError(RuntimeError):
     """Provider request failure with an explicit bounded-retry policy."""
 
-    def __init__(self, reason_code: str, message: str, retryable: bool):
+    def __init__(
+        self,
+        reason_code: str,
+        message: str,
+        retryable: bool,
+        retry_after_seconds: float | None = None,
+    ):
         super().__init__(message)
         self.reason_code = reason_code
         self.retryable = retryable
+        self.retry_after_seconds = retry_after_seconds
 
 
 def call_llm(messages: list[dict[str, str]]) -> str:
@@ -100,8 +163,22 @@ def call_llm(messages: list[dict[str, str]]) -> str:
         ) from exc
 
     if response.status_code == 429:
+        reason_code = (
+            "llm_quota_exhausted"
+            if _provider_error_codes(response) & {
+                "billing_hard_limit_reached",
+                "insufficient_quota",
+                "quota_exceeded",
+            }
+            else "llm_rate_limited"
+        )
         raise LLMTransportError(
-            "llm_rate_limited", "LLM provider returned HTTP 429", retryable=True
+            reason_code,
+            f"LLM provider returned HTTP 429: {response.text[:200]}",
+            retryable=False,
+            retry_after_seconds=parse_retry_after(
+                response.headers.get("Retry-After")
+            ),
         )
     if response.status_code in (408, 500, 502, 503, 504):
         raise LLMTransportError(
@@ -244,13 +321,21 @@ def run_triage_with_retries(
                 attempt, exc.reason_code, len(messages), str(exc)
             )
             if not exc.retryable:
-                return TriageOutcome(None, exc.reason_code)
+                return TriageOutcome(
+                    None,
+                    exc.reason_code,
+                    retry_after_seconds=exc.retry_after_seconds,
+                )
             if attempt < LLM_MAX_ATTEMPTS:
                 time.sleep(
                     LLM_RETRY_BACKOFF_SECONDS * (2 ** (attempt - 1))
                 )
                 continue
-            return TriageOutcome(None, exc.reason_code)
+            return TriageOutcome(
+                None,
+                exc.reason_code,
+                retry_after_seconds=exc.retry_after_seconds,
+            )
         try:
             if raw_response.lstrip().startswith("```"):
                 raise FencedJSONError("Return ONLY raw JSON, without Markdown fences.")

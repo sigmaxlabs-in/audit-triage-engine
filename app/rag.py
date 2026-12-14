@@ -117,14 +117,27 @@ def hybrid_search(query: str, top_k: int = 3) -> List[Dict]:
                OR search_terms.query_text ILIKE '%%' || sop_id || '%%'
             ORDER BY k_rank
             LIMIT 10
+        ),
+        scored_results AS (
+            SELECT sc.chunk_id, sc.sop_id, sc.section, sc.content,
+                   COALESCE(1.0 / (60 + v.v_rank), 0)
+                       + COALESCE(1.0 / (60 + k.k_rank), 0) AS rrf_score
+            FROM sop_chunks sc
+            LEFT JOIN vec_search v ON sc.chunk_id = v.chunk_id
+            LEFT JOIN kw_search k ON sc.chunk_id = k.chunk_id
+        ),
+        ranked_results AS (
+            SELECT scored_results.*,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY sop_id
+                       ORDER BY rrf_score DESC, chunk_id
+                   ) AS sop_rank
+            FROM scored_results
         )
-        SELECT sc.chunk_id, sc.sop_id, sc.section, sc.content,
-               COALESCE(1.0 / (60 + v.v_rank), 0)
-                   + COALESCE(1.0 / (60 + k.k_rank), 0) AS rrf_score
-        FROM sop_chunks sc
-        LEFT JOIN vec_search v ON sc.chunk_id = v.chunk_id
-        LEFT JOIN kw_search k ON sc.chunk_id = k.chunk_id
-        ORDER BY rrf_score DESC
+        SELECT chunk_id, sop_id, section, content, rrf_score
+        FROM ranked_results
+        WHERE sop_rank = 1
+        ORDER BY rrf_score DESC, chunk_id
         LIMIT %s
     """
 

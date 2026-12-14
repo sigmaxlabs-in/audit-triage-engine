@@ -6,8 +6,10 @@ import json
 import os
 import sys
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import httpx
 from pydantic import ValidationError
@@ -21,6 +23,7 @@ from app.agent import (
     TriageOutcome,
     call_llm,
     decide_next_state,
+    parse_retry_after,
     run_triage_with_retries,
 )
 from scripts.measure_triage import (
@@ -218,13 +221,20 @@ def check_no_evidence_short_circuit():
 
 
 class FakeResponse:
-    def __init__(self, status_code, body='{"error":"provider_error"}'):
+    def __init__(
+        self, status_code, body='{"error":"provider_error"}', headers=None
+    ):
         self.response = httpx.Response(
             status_code,
+            headers=headers,
             content=body.encode(),
         )
         self.status_code = self.response.status_code
         self.is_error = self.response.is_error
+
+    @property
+    def headers(self):
+        return self.response.headers
 
     @property
     def text(self):
@@ -239,18 +249,20 @@ class FakeResponse:
 
 def check_transport_status(
     status_code, expected_reason, retryable, body='{"error":"provider_error"}',
-    expected_body=None, excluded_body=None,
+    expected_body=None, excluded_body=None, headers=None,
+    expected_retry_after=None,
 ):
     with patch.dict(os.environ, {"GROQ_API_KEY": "offline-test-key"}):
         with patch(
             "app.agent.httpx.post",
-            return_value=FakeResponse(status_code, body),
+            return_value=FakeResponse(status_code, body, headers),
         ) as post:
             try:
                 call_llm([])
             except LLMTransportError as exc:
                 assert exc.reason_code == expected_reason
                 assert exc.retryable is retryable
+                assert exc.retry_after_seconds == expected_retry_after
                 if expected_body is not None:
                     assert expected_body in str(exc), (
                         f"provider error body missing: {expected_body}"
@@ -263,6 +275,37 @@ def check_transport_status(
                 raise AssertionError(f"HTTP {status_code} did not raise LLMTransportError")
             post.assert_called_once()
     return f"{expected_reason}, retryable={retryable}"
+
+
+def check_retry_after_parser():
+    now = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+    http_date = format_datetime(now + timedelta(seconds=30), usegmt=True)
+    assert parse_retry_after("3", now=now) == 3.0
+    assert parse_retry_after(http_date, now=now) == 30.0
+    assert parse_retry_after("not-a-delay", now=now) is None
+    return "delta-seconds and HTTP-date parsed; invalid value ignored"
+
+
+def check_provider_requeues_rate_limit_without_sleep():
+    calls = []
+
+    def rate_limited(_messages):
+        calls.append("called")
+        raise LLMTransportError(
+            "llm_rate_limited",
+            "provider asked caller to wait",
+            retryable=False,
+            retry_after_seconds=3.0,
+        )
+
+    with patch("app.agent.time.sleep") as sleep, redirect_stderr(io.StringIO()):
+        outcome = run_triage_with_retries(TICKET, CONTEXT, llm_call=rate_limited)
+
+    assert calls == ["called"]
+    assert outcome.reason == "llm_rate_limited"
+    assert outcome.retry_after_seconds == 3.0
+    sleep.assert_not_called()
+    return "rate limit returned for delayed requeue; no in-process sleep"
 
 
 def check_transport_timeout():
@@ -388,12 +431,17 @@ def check_measurement_failure_recovery():
             cited_sop_ids=["SOP-101"],
             citations_subset_evidence=True,
             attempt_outcomes=["ok"],
+            retry_after_seconds=15.0 if index == 1 else None,
         )
 
-    with patch("scripts.measure_triage.measure_case", side_effect=fake_measure_case):
-        rows = measure_cases(cases)
+    with (
+        patch("scripts.measure_triage.measure_case", side_effect=fake_measure_case),
+        patch("scripts.measure_triage.time.sleep") as sleep,
+    ):
+        rows = measure_cases(cases, case_delay_seconds=10.0)
 
     assert visited == ["case-1", "case-2", "case-3"]
+    assert sleep.call_args_list == [call(15.0), call(10.0)]
     assert [row.label for row in rows] == visited
     assert rows[1].final_reason.startswith(
         "harness_error: RuntimeError: simulated retrieval failure"
@@ -425,7 +473,20 @@ def main():
         ("stub not called", check_no_evidence_short_circuit),
     ])
     run_group(6, "Transport classification", [
-        ("HTTP 429 retryable", lambda: check_transport_status(429, "llm_rate_limited", True)),
+        ("HTTP 429 defers using Retry-After", lambda: check_transport_status(
+            429,
+            "llm_rate_limited",
+            False,
+            headers={"Retry-After": "3"},
+            expected_retry_after=3.0,
+        )),
+        ("HTTP 429 quota exhaustion is distinct", lambda: check_transport_status(
+            429,
+            "llm_quota_exhausted",
+            False,
+            body='{"error":{"code":"rate_limit_exceeded","type":"insufficient_quota"}}',
+            expected_body="insufficient_quota",
+        )),
         ("HTTP 500 retryable with body", lambda: check_transport_status(
             500, "llm_transient_http", True,
             body='{"error":"server_overloaded"}', expected_body="server_overloaded"
@@ -483,6 +544,8 @@ def main():
     run_group(10, "Live measurement helpers", [
         ("attempt logs parsed in order", check_measurement_attempt_log_parser),
         ("latency percentiles interpolated", check_measurement_percentiles),
+        ("Retry-After parsed safely", check_retry_after_parser),
+        ("rate limit outcome does not sleep", check_provider_requeues_rate_limit_without_sleep),
         ("case failures do not abort the run", check_measurement_failure_recovery),
     ])
 
