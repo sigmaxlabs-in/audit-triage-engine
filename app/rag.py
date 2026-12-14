@@ -108,13 +108,13 @@ def hybrid_search(query: str, top_k: int = 3) -> List[Dict]:
             SELECT chunk_id,
                    ROW_NUMBER() OVER (
                        ORDER BY
-                           (upper(sop_id) = upper(search_terms.query_text)) DESC,
+                           (search_terms.query_text ILIKE '%%' || sop_id || '%%') DESC,
                            ts_rank(tsv, plainto_tsquery('english', %s)) DESC
                    ) AS k_rank
             FROM sop_chunks
             CROSS JOIN search_terms
             WHERE tsv @@ plainto_tsquery('english', %s)
-               OR upper(sop_id) = upper(search_terms.query_text)
+               OR search_terms.query_text ILIKE '%%' || sop_id || '%%'
             ORDER BY k_rank
             LIMIT 10
         )
