@@ -1,5 +1,6 @@
 import os
 import psycopg
+from psycopg import sql
 import uuid
 import json
 from psycopg.rows import dict_row
@@ -74,36 +75,99 @@ def init_db():
                         WHERE events.event_id = numbered.event_id
                         """
                     )
-                    cur.execute("CREATE SEQUENCE IF NOT EXISTS audit_events_seq_seq")
-                    cur.execute(
-                        """
-                        ALTER TABLE audit_events
-                        ALTER COLUMN seq SET DEFAULT nextval('audit_events_seq_seq')
-                        """
-                    )
-                    cur.execute(
-                        "ALTER SEQUENCE audit_events_seq_seq OWNED BY audit_events.seq"
-                    )
                 cur.execute("ALTER TABLE audit_events ALTER COLUMN seq SET NOT NULL")
                 cur.execute("ALTER TABLE audit_events ALTER COLUMN seq DROP DEFAULT")
-                cur.execute("ALTER SEQUENCE audit_events_seq_seq OWNED BY NONE")
-                cur.execute("DROP SEQUENCE audit_events_seq_seq")
                 cur.execute(
                     """
                     ALTER TABLE audit_events
                     ALTER COLUMN seq ADD GENERATED ALWAYS AS IDENTITY
                     """
                 )
+            cur.execute(
+                """
+                SELECT sequence_namespace.nspname AS schema_name,
+                       sequence.relname AS sequence_name
+                FROM pg_class AS sequence
+                JOIN pg_namespace AS sequence_namespace
+                  ON sequence_namespace.oid = sequence.relnamespace
+                JOIN pg_depend AS dependency
+                  ON dependency.classid = 'pg_class'::regclass
+                 AND dependency.objid = sequence.oid
+                 AND dependency.refclassid = 'pg_class'::regclass
+                 AND dependency.deptype = 'a'
+                JOIN pg_class AS table_rel
+                  ON table_rel.oid = dependency.refobjid
+                JOIN pg_attribute AS column_rel
+                  ON column_rel.attrelid = table_rel.oid
+                 AND column_rel.attnum = dependency.refobjsubid
+                WHERE sequence.relkind = 'S'
+                  AND table_rel.oid = 'audit_events'::regclass
+                  AND column_rel.attname = 'seq'
+                """
+            )
+            for legacy_sequence in cur.fetchall():
+                cur.execute(
+                    sql.SQL("DROP SEQUENCE {}.{}").format(
+                        sql.Identifier(legacy_sequence["schema_name"]),
+                        sql.Identifier(legacy_sequence["sequence_name"]),
+                    )
+                )
+            cur.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS audit_events_seq_unique_idx "
+                "ON audit_events (seq)"
+            )
+            cur.execute(
+                """
+                LOCK TABLE audit_events IN SHARE ROW EXCLUSIVE MODE
+                """
+            )
+            cur.execute(
+                """
+                SELECT pg_sequence_last_value(
+                           pg_get_serial_sequence('audit_events', 'seq')::regclass
+                       ) AS sequence_value,
+                       MAX(seq) AS max_seq
+                FROM audit_events
+                """
+            )
+            sequence_state = cur.fetchone()
+            if sequence_state is None:
+                raise RuntimeError("could not inspect audit_events identity sequence")
+            if sequence_state["max_seq"] is not None and (
+                sequence_state["sequence_value"] is None
+                or sequence_state["sequence_value"] < sequence_state["max_seq"]
+            ):
                 cur.execute(
                     """
                     SELECT setval(
                         pg_get_serial_sequence('audit_events', 'seq'),
-                        COALESCE(MAX(seq), 1),
-                        MAX(seq) IS NOT NULL
+                        %s,
+                        true
                     )
+                    """,
+                    (sequence_state["max_seq"],),
+                )
+                cur.execute(
+                    """
+                    SELECT pg_sequence_last_value(
+                               pg_get_serial_sequence('audit_events', 'seq')::regclass
+                           ) AS sequence_value,
+                           MAX(seq) AS max_seq
                     FROM audit_events
                     """
                 )
+                sequence_state = cur.fetchone()
+            if (
+                sequence_state is None
+                or (
+                    sequence_state["max_seq"] is not None
+                    and (
+                        sequence_state["sequence_value"] is None
+                        or sequence_state["sequence_value"] < sequence_state["max_seq"]
+                    )
+                )
+            ):
+                raise RuntimeError("audit_events identity sequence is behind seq values")
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS sop_chunks (
