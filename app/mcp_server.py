@@ -14,9 +14,15 @@ def search_sop_policy(query: str) -> dict:
     return {"matches": hybrid_search(query, top_k=3)}
 
 
-@mcp.tool()
+@mcp.tool(
+    description=(
+        f"Count tickets for a service in the last {SLA_WINDOW_DAYS} days and how "
+        "many have HIGH or CRITICAL severity. Use for service-level workload or "
+        "severity metrics, not SOP guidance. Returns the service, window, total, "
+        "and high/critical counts."
+    )
+)
 def get_service_sla_stats(service_name: str) -> dict:
-    """Count tickets for a service in the configured window and how many have HIGH or CRITICAL severity. Use for service-level workload or severity metrics, not SOP guidance. Returns the service, window, total, and high/critical counts."""
     conn = get_conn()
     try:
         with conn.cursor() as cur:

@@ -19,6 +19,7 @@ services:
       - .env
     volumes:
       - .:/app
+      - fastembed_cache:/tmp/fastembed_cache
     depends_on:
       - db
       - redis
@@ -29,6 +30,7 @@ services:
       - .env
     volumes:
       - .:/app
+      - fastembed_cache:/tmp/fastembed_cache
     depends_on:
       - db
       - redis
@@ -36,3 +38,4 @@ services:
 
 volumes:
   pgdata:
+  fastembed_cache:
