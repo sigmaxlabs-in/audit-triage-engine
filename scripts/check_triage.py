@@ -23,6 +23,7 @@ from app.agent import (
     decide_next_state,
     run_triage_with_retries,
 )
+from scripts.measure_triage import parse_attempt_log, percentile
 
 
 TICKET = {"description": "offline triage test"}
@@ -335,6 +336,27 @@ def check_success():
     return "reason=ok; decision present"
 
 
+def check_measurement_attempt_log_parser():
+    parsed = parse_attempt_log(
+        "attempt=0/3 outcome=no_evidence messages=0\n"
+        "attempt=1/3 outcome=llm_timeout messages=3\n"
+        "attempt=2/3 outcome=ok messages=3\n"
+    )
+    assert parsed == [
+        (0, "no_evidence"),
+        (1, "llm_timeout"),
+        (2, "ok"),
+    ]
+    return "no-evidence and retry outcomes parsed in order"
+
+
+def check_measurement_percentiles():
+    latencies = [float(value) for value in range(1, 11)]
+    assert percentile(latencies, 50) == 5.5
+    assert percentile(latencies, 95) == 9.55
+    return "linear-interpolated p50=5.5; p95=9.55"
+
+
 def main():
     run_group(1, "Strict decision schema", [
         ("string confidence rejected", lambda: check_schema_rejects("0.9")),
@@ -404,6 +426,10 @@ def main():
     ])
     run_group(9, "Successful triage outcome", [
         ("reason ok and decision present", check_success),
+    ])
+    run_group(10, "Live measurement helpers", [
+        ("attempt logs parsed in order", check_measurement_attempt_log_parser),
+        ("latency percentiles interpolated", check_measurement_percentiles),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")
