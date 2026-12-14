@@ -234,10 +234,6 @@ def run_triage_with_retries(
             if not exc.retryable:
                 return None
             if attempt < LLM_MAX_ATTEMPTS:
-                messages[-1]["content"] = (
-                    f"The provider request failed: {exc.reason_code}. Retry with "
-                    "the same required JSON format."
-                )
                 time.sleep(
                     LLM_RETRY_BACKOFF_SECONDS * (2 ** (attempt - 1))
                 )
