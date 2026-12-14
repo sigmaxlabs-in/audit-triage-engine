@@ -67,6 +67,8 @@ The API runs `init_db()` during startup; it performs schema/migration writes and
 
 Run the opt-in ten-ticket live measurement with `docker compose exec -T api python scripts/measure_triage.py`. It sends synthetic descriptions and retrieved SOP context to the configured provider, makes no ticket or audit writes, and may make up to 30 provider requests across retries. The output includes the model, UTC measurement time, per-case outcomes, citation/evidence checks, and latency percentiles. Treat one run as a smoke measurement, not a benchmark.
 
+The runner continues after a per-case harness error and prints a `harness_error` row. Such rows count as unsuccessful in the rates but have unknown attempt counts and are excluded from latency percentiles.
+
 ## Run locally
 
 Requirements: Docker Compose and curl.
