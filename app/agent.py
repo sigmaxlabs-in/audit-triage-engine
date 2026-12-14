@@ -6,19 +6,16 @@ from typing import Any
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, TextContent
 
 from app.db import get_conn, log_audit_event
 
 
-MCP_SERVER_ENV = {
-    "DATABASE_URL": os.environ["DATABASE_URL"],
-    "PATH": os.environ["PATH"],
-}
+MCP_TOOL_TIMEOUT_SECONDS = 2.0
 
 
 def _text_content(result: CallToolResult) -> str:
+    # Tool responses are one JSON text block; extra blocks fail JSON parsing below.
     return "\n".join(
         item.text for item in result.content if isinstance(item, TextContent)
     )
@@ -31,16 +28,18 @@ async def _call_tool(
     tool_errors: dict[str, str],
 ) -> dict[str, Any] | None:
     try:
-        result = await session.call_tool(tool_name, arguments)
-    except (MCPError, OSError, TimeoutError) as exc:
-        tool_errors[tool_name] = str(exc)
+        result = await session.call_tool(
+            tool_name,
+            arguments,
+            read_timeout_seconds=MCP_TOOL_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:
+        detail = str(exc) or "no detail on the stream error"
+        tool_errors[tool_name] = f"{type(exc).__name__}: {detail}"
         return None
 
     response_text = _text_content(result)
     if result.is_error:
-        if not MCP_SERVER_ENV.get("DATABASE_URL"):
-            reason = "DATABASE_URL is missing from the MCP subprocess environment"
-            response_text = f"{response_text}; {reason}" if response_text else reason
         tool_errors[tool_name] = response_text or "MCP tool returned an error"
         return None
 
@@ -60,11 +59,16 @@ async def _call_tool(
 async def gather_mcp_context(
     ticket_id: str, service_name: str, description: str
 ) -> dict[str, Any]:
+    """Fetch three context sources in one session; retain partial results on tool failures."""
     tool_errors: dict[str, str] = {}
+    server_env = {"PATH": os.environ["PATH"]}
+    if "DATABASE_URL" in os.environ:
+        server_env["DATABASE_URL"] = os.environ["DATABASE_URL"]
+
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "app.mcp_server"],
-        env=MCP_SERVER_ENV,
+        env=server_env,
         cwd="/app",
     )
 
@@ -96,11 +100,15 @@ async def gather_mcp_context(
         "sop_matches": (search_result or {}).get("matches", []),
         "sla": sla_result or {},
         "duplicates": (duplicates_result or {}).get("open_tickets", []),
+        "duplicate_total": (
+            duplicates_result["matching_total"] if duplicates_result is not None else 0
+        ),
         "tool_errors": tool_errors,
     }
 
 
 def record_context_gathered(ticket_id: str, context: dict[str, Any]) -> None:
+    """Write the compact audit summary synchronously, outside async context retrieval."""
     sla = context["sla"]
     details = {
         "sop_ids": sorted(
@@ -110,11 +118,13 @@ def record_context_gathered(ticket_id: str, context: dict[str, Any]) -> None:
             "total_tickets": sla.get("total_tickets"),
             "high_critical_count": sla.get("high_critical_count"),
         },
-        "duplicate_count": len(context["duplicates"]),
+        "duplicate_sample_size": len(context["duplicates"]),
+        "duplicate_total": context["duplicate_total"],
         "tool_errors": context["tool_errors"],
     }
 
-    with get_conn() as conn:
+    conn = get_conn()
+    try:
         log_audit_event(
             conn,
             ticket_id,
@@ -123,3 +133,9 @@ def record_context_gathered(ticket_id: str, context: dict[str, Any]) -> None:
             "triage_worker",
             details,
         )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()

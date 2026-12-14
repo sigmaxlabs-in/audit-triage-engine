@@ -6,6 +6,7 @@ from psycopg.rows import dict_row
 
 
 def get_conn():
+    """Open a dict-row connection so query results stay self-describing."""
     database_url = os.getenv("DATABASE_URL")
     if not database_url:
         raise RuntimeError("DATABASE_URL is required to connect to the database")
@@ -64,6 +65,7 @@ def init_db():
 
 
 def log_audit_event(conn, ticket_id, from_state, to_state, actor, details=None):
+    """Insert an audit event without committing; the caller owns transaction boundaries."""
     event_id = uuid.uuid4()
     serialized_details = json.dumps(details or {})
 

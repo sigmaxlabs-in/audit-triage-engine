@@ -17,6 +17,7 @@ redis_client = redis.Redis.from_url(
 
 
 def enqueue_ticket(ticket_id: str):
+    """Queue a ticket ID without waiting for the background worker to process it."""
     redis_client.lpush("triage_queue", ticket_id)
 
 

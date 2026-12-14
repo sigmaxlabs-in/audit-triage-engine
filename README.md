@@ -1,0 +1,114 @@
+# Audit-Ready Agentic Intake & Triage Engine
+
+This project is a Python prototype for ticket intake in regulated operations, where policy evidence and a traceable decision history matter. It combines FastAPI intake, a Redis-backed worker queue, PostgreSQL audit events, hybrid SOP retrieval, and a scoped MCP server that exposes three read-only context tools. “Audit-ready” describes the design intent and traceability features; this repository is not a validated production or compliance-certified system.
+
+## Architecture blueprint
+
+This is the handbook's target flow. Intake, queueing, hybrid retrieval, MCP tools, and the context-gathering helper are implemented. The helper is not yet wired into the queue worker; LLM decisions, schema retries, a formal state machine, and human approval are also planned.
+
+The diagram is retained from the handbook as a target blueprint. Its `FastMCP` label reflects the handbook, while this implementation uses `MCPServer` from MCP SDK 2.3.0; its SOP range and later workflow stages are also aspirational.
+
+```text
+[1. User / Swagger UI]
+       │  Sends ticket JSON + X-API-Key + Idempotency-Key
+       ▼
+[2. FastAPI Waiter (:8000)] ──► Already saw this Idempotency-Key? ──► YES: Return existing ID (200 OK)
+       │ NO
+       ├──► Save ticket to Postgres (`tickets` table) + write "RECEIVED" to `audit_events`
+       └──► Drop `ticket_id` onto Redis Queue (`LPUSH`) & return receipt ID in < 100ms!
+                                     │
+                                     ▼  Background Worker picks up `ticket_id` (`BRPOP`)
+[3. Python Triage Worker]
+       │
+       ├──► Calls 3 Read-Only MCP Tools (`FastMCP` server):
+       │      • Tool 1: `search_sop_policy` (Hybrid Search over SOP-101 to SOP-110)
+       │      • Tool 2: `get_service_sla_stats` (Checks recent failures for that service)
+       │      • Tool 3: `check_duplicate_tickets` (Checks if same issue is already open)
+       │
+       ├──► Asks LLM (Groq Free Tier -> OpenRouter Fallback) for a JSON decision
+       ├──► Pydantic V2 Inspector checks JSON + verifies cited SOP ID actually exists
+       │      (If invalid, sends exact error back to LLM to self-correct — max 2 retries)
+       │
+       └──► Traffic Cop Rules (Deterministic State Machine):
+              ├── LOW/MEDIUM risk + confidence >= 0.80 ──► `AUTO_APPROVED`
+              └── HIGH/CRITICAL or confidence < 0.80 or Injection ──► `PENDING_APPROVAL`
+                                                                            │
+                                     Human Reviewer calls `/approve` ◄──────┘ (Approver Key)
+                                            │
+                                            ▼
+                                       `EXECUTED`
+```
+
+## Verified results
+
+| Result | Verified value | Reproduce it |
+|---|---:|---|
+| Hybrid SOP retrieval | Recall@3: **10/10 (100%)** | `docker compose exec -T api python scripts/test_rag.py` |
+| Indexed SOP chunks | **20** | `docker compose exec -T db psql -U postgres -d triage -c "SELECT COUNT(*) FROM sop_chunks;"` |
+| Embedding dimensions | **384** | `docker compose exec -T db psql -U postgres -d triage -c "SELECT MIN(vector_dims(embedding)), MAX(vector_dims(embedding)) FROM sop_chunks WHERE embedding IS NOT NULL;"` |
+| Hybrid ranking | pgvector cosine + PostgreSQL `ts_rank` full-text ranking combined with reciprocal-rank fusion (not BM25 proper) | `grep -nE "embedding <=>|ts_rank|rrf_score" app/rag.py` |
+| Scoped MCP tools | `search_sop_policy`, `get_service_sla_stats`, `check_duplicate_tickets` | `docker compose exec -T api python -c "import asyncio; from app.mcp_server import mcp; print([tool.name for tool in asyncio.run(mcp.list_tools())])"` |
+| Duplicate context | **3 sampled of 18 matching billing tickets** | `docker compose exec -T api python -c "from app.mcp_server import check_duplicate_tickets; r=check_duplicate_tickets('billing'); print('sample:', len(r['open_tickets']), 'total:', r['matching_total'])"` |
+| Context audit trail | `PROCESSING → CONTEXT_GATHERED`, including cited SOP IDs and separate duplicate sample/total counts | `docker compose exec -T db psql -U postgres -d triage -c "SELECT from_state, to_state, actor, details FROM audit_events WHERE to_state='CONTEXT_GATHERED' ORDER BY created_at DESC LIMIT 1;"` |
+
+The measured results above are from the current local dataset and test script; they are not a guarantee of production performance or quality on other data.
+
+## Run locally
+
+Requirements: Docker Compose and curl.
+
+1. Copy `.env.example` to `.env` with `cp .env.example .env`. Replace the demo submitter and approver keys with distinct local values before exposing the API. Provider keys are not used by the current implementation.
+2. Start the stack:
+
+   ```bash
+   docker compose up -d
+   ```
+
+3. Ingest the SOP Markdown files into PostgreSQL:
+
+   ```bash
+   docker compose exec -T api python -c "from app.rag import ingest_sops; ingest_sops()"
+   ```
+
+4. Submit a ticket. The API returns a `ticket_id` immediately; copy it for the next request.
+
+   ```bash
+   SUBMITTER_API_KEY="$(sed -n 's/^SUBMITTER_API_KEY=//p' .env)"
+   curl --fail-with-body -sS -X POST http://localhost:8000/v1/tickets \
+     -H "Content-Type: application/json" \
+     -H "X-API-Key: ${SUBMITTER_API_KEY}" \
+     -H "Idempotency-Key: local-demo-ticket-001" \
+     -d '{"service_name":"billing","description":"Freezer temperature above 8C; assess the applicable procedure."}'
+   ```
+
+5. Retrieve the ticket and its audit history, replacing the placeholder with the returned ID:
+
+   ```bash
+   SUBMITTER_API_KEY="$(sed -n 's/^SUBMITTER_API_KEY=//p' .env)"
+   TICKET_ID="<ticket-id-from-post-response>"
+   curl --fail-with-body -sS \
+     -H "X-API-Key: ${SUBMITTER_API_KEY}" \
+     "http://localhost:8000/v1/tickets/${TICKET_ID}"
+   ```
+
+## Decisions worth defending
+
+- **`dict_row` in psycopg:** result fields are self-describing and stay associated with their columns if a query's selected column order changes.
+- **Strict request models (`extra="forbid"`):** reject unexpected ticket fields instead of silently accepting misspelled or unsupported input.
+- **Timing-safe API-key comparisons:** use `secrets.compare_digest` for key checks.
+- **Conditional aggregates:** `COUNT(*) FILTER (WHERE ...)` computes the total and severity count in one aggregate scan.
+- **Honest duplicate counts:** `COUNT(*) OVER ()` retains the full matching total alongside the limited sample; audit details label sample size and total separately.
+- **One MCP session for three calls:** avoids spawning and initializing a subprocess for each context tool.
+- **Bounded, visible failures:** MCP calls have a timeout; failed tools are captured in `tool_errors`, allowing callers to handle incomplete context rather than losing all successful results.
+- **Transaction ownership:** `log_audit_event` inserts but does not commit; the calling operation controls the transaction boundary.
+
+## Deliberately not implemented yet
+
+- Human-in-the-loop approval endpoints and routing.
+- A formal finite-state machine for ticket transitions.
+- Wiring context gathering into the worker's queued-ticket flow.
+- LLM triage, structured-output validation, and repair retries.
+- Prometheus metrics and the full schema, injection-block, HITL, and citation-recall evaluation gate.
+- A dedicated read-only PostgreSQL role for the MCP server.
+
+These are roadmap items, not capabilities claimed by the current implementation.

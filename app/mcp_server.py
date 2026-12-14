@@ -1,4 +1,5 @@
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from app.db import get_conn
 from app.rag import hybrid_search
@@ -11,7 +12,10 @@ mcp = MCPServer("AuditTriageTools")
 @mcp.tool()
 def search_sop_policy(query: str) -> dict:
     """Search SOP policy chunks for procedural guidance; use for policy questions, not ticket duplication checks. Returns up to three matching chunks with SOP IDs, sections, content, and scores."""
-    return {"matches": hybrid_search(query, top_k=3)}
+    try:
+        return {"matches": hybrid_search(query, top_k=3)}
+    except RuntimeError as exc:
+        raise ToolError(str(exc)) from exc
 
 
 @mcp.tool(
@@ -23,7 +27,10 @@ def search_sop_policy(query: str) -> dict:
     )
 )
 def get_service_sla_stats(service_name: str) -> dict:
-    conn = get_conn()
+    try:
+        conn = get_conn()
+    except RuntimeError as exc:
+        raise ToolError(str(exc)) from exc
     try:
         with conn.cursor() as cur:
             cur.execute(
@@ -52,12 +59,16 @@ def get_service_sla_stats(service_name: str) -> dict:
 @mcp.tool()
 def check_duplicate_tickets(service_name: str) -> dict:
     """Find the three newest non-executed tickets for a service. Use before creating or triaging a ticket to check for existing work, not to search SOP policy. Returns matching ticket rows and the service name."""
-    conn = get_conn()
+    try:
+        conn = get_conn()
+    except RuntimeError as exc:
+        raise ToolError(str(exc)) from exc
     try:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, idempotency_key, service_name, description, status, created_at
+                SELECT id, idempotency_key, service_name, description, status,
+                       created_at, COUNT(*) OVER () AS matching_total
                 FROM tickets
                 WHERE service_name = %s AND status <> 'EXECUTED'
                 ORDER BY created_at DESC
@@ -69,7 +80,15 @@ def check_duplicate_tickets(service_name: str) -> dict:
     finally:
         conn.close()
 
-    return {"service_name": service_name, "open_tickets": open_tickets}
+    matching_total = open_tickets[0]["matching_total"] if open_tickets else 0
+    for ticket in open_tickets:
+        ticket.pop("matching_total")
+
+    return {
+        "service_name": service_name,
+        "open_tickets": open_tickets,
+        "matching_total": matching_total,
+    }
 
 
 if __name__ == "__main__":

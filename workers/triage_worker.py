@@ -26,6 +26,7 @@ r = make_redis_client()
 
 
 def run_worker():
+    """Consume tickets continuously and replace global r after Redis ConnectionError."""
     global r
     while True:
         try:
