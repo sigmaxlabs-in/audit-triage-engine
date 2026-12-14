@@ -210,13 +210,17 @@ def check_no_evidence_short_circuit():
 
 
 class FakeResponse:
-    def __init__(self, status_code):
+    def __init__(self, status_code, body='{"error":"provider_error"}'):
         self.response = httpx.Response(
             status_code,
-            json={"choices": [{"message": {"content": "response"}}]},
+            content=body.encode(),
         )
         self.status_code = self.response.status_code
         self.is_error = self.response.is_error
+
+    @property
+    def text(self):
+        return self.response.text
 
     def json(self):
         return self.response.json()
@@ -225,14 +229,28 @@ class FakeResponse:
         self.response.raise_for_status()
 
 
-def check_transport_status(status_code, expected_reason, retryable):
+def check_transport_status(
+    status_code, expected_reason, retryable, body='{"error":"provider_error"}',
+    expected_body=None, excluded_body=None,
+):
     with patch.dict(os.environ, {"GROQ_API_KEY": "offline-test-key"}):
-        with patch("app.agent.httpx.post", return_value=FakeResponse(status_code)) as post:
+        with patch(
+            "app.agent.httpx.post",
+            return_value=FakeResponse(status_code, body),
+        ) as post:
             try:
                 call_llm([])
             except LLMTransportError as exc:
                 assert exc.reason_code == expected_reason
                 assert exc.retryable is retryable
+                if expected_body is not None:
+                    assert expected_body in str(exc), (
+                        f"provider error body missing: {expected_body}"
+                    )
+                if excluded_body is not None:
+                    assert excluded_body not in str(exc), (
+                        f"provider error body was not truncated before: {excluded_body}"
+                    )
             else:
                 raise AssertionError(f"HTTP {status_code} did not raise LLMTransportError")
             post.assert_called_once()
@@ -333,8 +351,21 @@ def main():
     ])
     run_group(6, "Transport classification", [
         ("HTTP 429 retryable", lambda: check_transport_status(429, "llm_rate_limited", True)),
-        ("HTTP 500 retryable", lambda: check_transport_status(500, "llm_transient_http", True)),
+        ("HTTP 500 retryable with body", lambda: check_transport_status(
+            500, "llm_transient_http", True,
+            body='{"error":"server_overloaded"}', expected_body="server_overloaded"
+        )),
         ("HTTP timeout retryable", check_transport_timeout),
+        ("HTTP 404 terminal with body", lambda: check_transport_status(
+            404, "llm_terminal", False,
+            body='{"error":{"code":"model_not_found"}}', expected_body="model_not_found"
+        )),
+        ("HTTP 404 body capped at 200 chars", lambda: check_transport_status(
+            404, "llm_terminal", False,
+            body=("x" * 200) + "truncated",
+            expected_body="x" * 200,
+            excluded_body="truncated",
+        )),
         ("HTTP 401 terminal", lambda: check_transport_status(401, "llm_auth", False)),
         ("HTTP 403 terminal", lambda: check_transport_status(403, "llm_auth", False)),
         ("missing key terminal", check_missing_key_is_terminal),

@@ -17,7 +17,7 @@ from app.db import get_conn, log_audit_event
 
 MCP_TOOL_TIMEOUT_SECONDS = 2.0
 LLM_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-LLM_MODEL = "llama-3.3-70b-versatile"
+LLM_MODEL = "openai/gpt-oss-120b"
 LLM_TIMEOUT_SECONDS = 5.0
 LLM_MAX_ATTEMPTS = 3
 LLM_RETRY_BACKOFF_SECONDS = 0.25
@@ -106,7 +106,7 @@ def call_llm(messages: list[dict[str, str]]) -> str:
     if response.status_code in (408, 500, 502, 503, 504):
         raise LLMTransportError(
             "llm_transient_http",
-            f"LLM provider returned HTTP {response.status_code}",
+            f"LLM provider returned HTTP {response.status_code}: {response.text[:200]}",
             retryable=True,
         )
     if response.status_code in (401, 403):
@@ -118,7 +118,8 @@ def call_llm(messages: list[dict[str, str]]) -> str:
     if response.is_error:
         raise LLMTransportError(
             "llm_terminal",
-            f"LLM provider returned non-retryable HTTP {response.status_code}",
+            "LLM provider returned non-retryable "
+            f"HTTP {response.status_code}: {response.text[:200]}",
             retryable=False,
         )
 
