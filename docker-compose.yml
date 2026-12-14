@@ -17,6 +17,8 @@ services:
       - "8000:8000"
     env_file:
       - .env
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
     volumes:
       - .:/app
       - fastembed_cache:/tmp/fastembed_cache
@@ -28,6 +30,8 @@ services:
     build: .
     env_file:
       - .env
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
     volumes:
       - .:/app
       - fastembed_cache:/tmp/fastembed_cache
