@@ -4,7 +4,7 @@ This project is a Python prototype for ticket intake in regulated operations, wh
 
 ## Architecture blueprint
 
-This is the handbook's target flow. Intake, queueing, hybrid retrieval, MCP tools, and the context-gathering helper are implemented. The worker now uses a compare-and-swap finite state machine for its `PROCESSING` transition; full triage, schema retries, and human approval are planned.
+This is the handbook's target flow. Intake, queueing, hybrid retrieval, MCP tools, and the context-gathering helper are implemented. The worker now uses a compare-and-swap finite state machine for its `PROCESSING` transition. LLM triage, strict schema validation, citation checks, and bounded retries are implemented in a helper but are not yet wired into the worker; human approval is still planned.
 
 The diagram is retained from the handbook as a target blueprint. Its `FastMCP` label reflects the handbook, while this implementation uses `MCPServer` from MCP SDK 2.3.0; its SOP range and later workflow stages are also aspirational.
 
@@ -20,12 +20,12 @@ The diagram is retained from the handbook as a target blueprint. Its `FastMCP` l
                                      ▼  Background Worker picks up `ticket_id` (`BRPOP`)
 [3. Python Triage Worker]
        │
-       ├──► Calls 3 Read-Only MCP Tools (`FastMCP` server):
-       │      • Tool 1: `search_sop_policy` (Hybrid Search over SOP-101 to SOP-110)
+       ├──► Calls 3 Read-Only MCP Tools (`MCPServer`):
+       │      • Tool 1: `search_sop_policy` (Hybrid search over indexed SOPs)
        │      • Tool 2: `get_service_sla_stats` (Checks recent failures for that service)
        │      • Tool 3: `check_duplicate_tickets` (Checks if same issue is already open)
        │
-       ├──► Asks LLM (Groq Free Tier -> OpenRouter Fallback) for a JSON decision
+       ├──► Asks Groq for a JSON decision
        ├──► Pydantic V2 Inspector checks JSON + verifies cited SOP ID actually exists
        │      (If invalid, sends exact error back to LLM to self-correct — max 2 retries)
        │
@@ -33,7 +33,7 @@ The diagram is retained from the handbook as a target blueprint. Its `FastMCP` l
               ├── LOW/MEDIUM risk + confidence >= 0.80 ──► `AUTO_APPROVED`
               └── HIGH/CRITICAL or confidence < 0.80 or Injection ──► `PENDING_APPROVAL`
                                                                             │
-                                     Human Reviewer calls `/approve` ◄──────┘ (Approver Key)
+                                     Planned `/approve` endpoint ◄────────────┘ (Approver Key)
                                             │
                                             ▼
                                        `EXECUTED`
@@ -50,15 +50,25 @@ The diagram is retained from the handbook as a target blueprint. Its `FastMCP` l
 | Scoped MCP tools | `search_sop_policy`, `get_service_sla_stats`, `check_duplicate_tickets` | `docker compose exec -T api python -c "import asyncio; from app.mcp_server import mcp; print([tool.name for tool in asyncio.run(mcp.list_tools())])"` |
 | Duplicate context | **3 sampled of 18 matching billing tickets** | `docker compose exec -T api python -c "from app.mcp_server import check_duplicate_tickets; r=check_duplicate_tickets('billing'); print('sample:', len(r['open_tickets']), 'total:', r['matching_total'])"` |
 | Context audit trail | `PROCESSING → CONTEXT_GATHERED`, including cited SOP IDs and separate duplicate sample/total counts | `docker compose exec -T db psql -U postgres -d triage -c "SELECT from_state, to_state, actor, details FROM audit_events WHERE to_state='CONTEXT_GATHERED' ORDER BY seq DESC LIMIT 1;"` |
-| Audit event ordering | Identity-backed monotonic `seq`, backfilled chronologically for disposable dev fixtures | `docker compose exec -T db psql -U postgres -d triage -c "SELECT seq, created_at FROM audit_events ORDER BY seq DESC LIMIT 5;"` |
+| Audit event ordering | Identity-backed monotonic `seq`; insert path can be checked in a rolled-back transaction | `docker compose exec -T db psql -U postgres -d triage -c "BEGIN; INSERT INTO audit_events (event_id, ticket_id, from_state, to_state, actor, details) VALUES (gen_random_uuid(), NULL, 'PROBE', 'PROBE', 'probe', '{}'::jsonb) RETURNING seq; ROLLBACK;"` |
 
 The measured results above are from the current local dataset and test script; they are not a guarantee of production performance or quality on other data.
+The API runs `init_db()` during startup; it performs schema/migration writes and is separate from this rolled-back reproduction command.
+
+### Day 16 live-provider measurements
+
+| Metric | Measured | Target / interpretation |
+|---|---:|---|
+| First-attempt schema pass rate | Not measured; local `.env` has no `GROQ_API_KEY` | **Target trigger:** investigate prompt quality below 80%; not a measured baseline |
+| JSON-fence rate | Not measured; live provider not exercised | Observe before changing the prompt; reject fences and fix the prompt rather than stripping them |
+| Provider transport behavior | Not measured live; offline retry classes are covered | At most 3 total attempts; retry timeout/408/429/5xx with short backoff; fail fast for missing key/auth/other terminal 4xx |
+| Context-ready to validated-decision p95 | Not measured | **Target:** <8 seconds; API intake has a separate <100 ms objective |
 
 ## Run locally
 
 Requirements: Docker Compose and curl.
 
-1. Copy `.env.example` to `.env` with `cp .env.example .env`. Replace the demo submitter and approver keys with distinct local values before exposing the API. Provider keys are not used by the current implementation.
+1. Copy `.env.example` to `.env` with `cp .env.example .env`. Replace the demo submitter and approver keys with distinct local values before exposing the API. Set `GROQ_API_KEY` to enable Day 16 triage.
 2. Start the stack:
 
    ```bash
@@ -94,6 +104,10 @@ Requirements: Docker Compose and curl.
 
 ## Decisions worth defending
 
+- **Schema gate vs prompt KPI:** release-gate pass means every golden case yields a validated `TriageDecision` within three attempts; a `None` result fails the case and is reason-coded so no-evidence is not mislabeled as a schema failure. First-attempt pass rate is tracked separately as a prompt-quality KPI. Pre-registered prompt-review trigger: below **80%** first-attempt pass rate on the golden set (an initial target to reassess against measured results, not a release gate).
+- **Fenced JSON:** reject Markdown fences and spend a retry; log the `fence` reason. If fences appear, fix the prompt rather than silently stripping them.
+- **Provider retry budget:** a triage call has at most three total attempts shared by transport and validation retries; a 5-second request timeout plus bounded backoff can exceed the 8-second p95 target in the tail.
+- **Visible triage abandonment:** Day 19 should count tickets that have no validated decision with `triage_abandoned_total{reason=...}`; the worker being up is not proof that triage is succeeding.
 - **`dict_row` in psycopg:** result fields are self-describing and stay associated with their columns if a query's selected column order changes.
 - **Strict request models (`extra="forbid"`):** reject unexpected ticket fields instead of silently accepting misspelled or unsupported input.
 - **Timing-safe API-key comparisons:** use `secrets.compare_digest` for key checks.
@@ -107,7 +121,7 @@ Requirements: Docker Compose and curl.
 
 - Human-in-the-loop approval endpoints and routing.
 - Wiring context gathering into the worker's queued-ticket flow.
-- LLM triage, structured-output validation, and repair retries.
+- Wiring the LLM triage helper and structured-output retries into the worker.
 - Applying the FSM to the complete triage and approval lifecycle.
 - At-least-once queue delivery: current `BRPOP` is at-most-once, so a worker crash after pop can strand a ticket in `RECEIVED`. Day 21 should move items to a processing list (`BRPOPLPUSH`/`LMOVE`), acknowledge after commit, and add visibility for tickets stuck in `RECEIVED`.
 - Prometheus metrics and the full schema, injection-block, HITL, and citation-recall evaluation gate.

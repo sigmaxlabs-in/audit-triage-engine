@@ -69,9 +69,11 @@
 * **The Exact Python Building Blocks You Need:**
   ```python
   from typing import Literal
-  from pydantic import BaseModel, Field, ValidationError
+  from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
   class TriageDecision(BaseModel):
+      model_config = ConfigDict(strict=True, extra="forbid")
+
       category: str
       severity: Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"]
       cited_sop_ids: list[str]
@@ -84,18 +86,29 @@
   ```
 
 ### 2. 40-Minute Step-by-Step Build (`app/agent.py`)
-1. Define the `TriageDecision` Pydantic model in `app/agent.py` with the 6 fields above.
+1. Define the strict `TriageDecision` Pydantic model in `app/agent.py` with the 6 fields above. Strict mode matters: JSON `true` and `"0.95"` must not be laundered into confidence numbers.
 2. Write a helper `verify_citations(decision: TriageDecision, retrieved_chunks: list[dict])`:
-   * Extract the set of valid `sop_id` strings from `retrieved_chunks` (returned by `search_sop_policy`).
+   * If there are no retrieved SOP IDs, report a distinct no-evidence failure; do not call the LLM or label citations hallucinated.
+   * Strip surrounding whitespace before comparing IDs. Comparison remains case-sensitive, matching canonical SOP IDs.
    * Loop through `decision.cited_sop_ids`; if any cited ID is not in the valid set, raise `ValueError(f"Hallucinated SOP ID: {bad_id}")`.
-3. Write `run_triage_with_retries(ticket: dict, context: dict) -> TriageDecision | None`:
+3. Keep `call_llm(messages) -> str` as a transport-only function, then write `run_triage_with_retries(ticket: dict, context: dict) -> TriageDecision | None` with an injectable offline stub:
    * Loop `for attempt in range(3):` (1 initial try + 2 self-correction retries).
-   * Send the prompt to your free LLM API (Groq `llama-3.3-70b-versatile`) asking for JSON matching `TriageDecision`.
-   * Inside a `try ... except (ValidationError, ValueError) as err:` block, validate the JSON and check citations. If an error occurs, append `f"Your previous JSON failed validation: {err}. Fix it and return ONLY valid JSON."` to the conversation messages and retry.
-   * If all 3 attempts fail, return `None` (which your worker will safely route to `PENDING_APPROVAL`).
+   * Send the prompt to Groq `llama-3.3-70b-versatile` asking for JSON matching `TriageDecision`.
+   * On a failure, replace the previous correction note instead of appending another message; assert the message count is unchanged for every attempt.
+   * Retry timeouts, HTTP 408/429/5xx, and transport failures within the same three-attempt budget, using short exponential backoff. Stop immediately for missing configuration, HTTP 400/401/403, and other terminal provider errors.
+   * Log one reason-coded line per attempt (`ok`, `fence`, `json_decode`, `schema`, `hallucinated_citation`, `no_citation`, `no_evidence`, or an `llm_*` transport/configuration outcome). Reject fenced JSON and spend an attempt; do not silently strip it. A non-trivial fence rate is a prompt-quality signal: fix the prompt, not the bouncer.
+   * An empty citation list despite retrieved evidence is retryable (`no_citation`); no retrieved evidence is a separate `no_evidence` result and skips the LLM.
+   * If all 3 attempts fail, return `None`; the Day 18 worker integration must route it to `PENDING_APPROVAL`.
+4. Register the evaluation definitions before results exist: schema release-gate pass means every golden case yields a validated `TriageDecision` within three attempts; `None` fails the case, while reason codes keep no-evidence distinct from schema failure. Track first-attempt pass rate separately as the prompt-quality KPI; pre-register prompt review below **80%** first-attempt pass rate. This 80% is an initial target to reassess against measured results, not the release gate.
 
 ### 3. 5-Minute Done Check
-* Temporarily test `verify_citations` with a dummy `TriageDecision` citing `["SOP-999"]` against real chunks from `SOP-101`. Confirm it raises `ValueError: Hallucinated SOP ID: SOP-999`.
+1. **Hallucination blocked:** cite `SOP-999` against retrieved `SOP-101`; confirm `ValueError: Hallucinated SOP ID: SOP-999`.
+2. **Strict boolean rejected (red first):** `model_validate_json` with `"confidence_score": true` raises `ValidationError`.
+3. **Strict string rejected (red first):** `"confidence_score": "0.95"` also raises `ValidationError`; numeric `1` and `0.95` remain valid.
+4. **Deterministic retries:** inject a stub that returns three invalid responses; confirm the function returns `None`, the retry receives the prior error, and reason codes distinguish `json_decode`, `schema`, and `fence`.
+5. **Bounded history:** print the message count on each attempt and confirm all three counts are equal.
+6. **Citation cases:** with evidence, an empty citation list logs `no_citation` and retries; a hallucinated ID logs `hallucinated_citation`.
+7. **No-evidence short-circuit:** pass `sop_matches=[]`; confirm the function returns `None`, logs `no_evidence`, and never invokes the stub.
 
 ---
 
@@ -158,12 +171,13 @@
   from fastapi import Response
 
   TICKETS_TOTAL = Counter("tickets_total", "Total tickets processed", ["final_status", "severity"])
-  TRIAGE_LATENCY = Histogram("triage_duration_seconds", "End-to-end triage time", buckets=[0.5, 1.0, 2.0, 3.0, 5.0, 10.0])
+  TRIAGE_LATENCY = Histogram("triage_duration_seconds", "Context-ready to validated-decision time", buckets=[0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 15.0, 20.0])
   VALIDATION_RETRIES = Counter("llm_validation_retries_total", "Pydantic self-correction retries")
+  TRIAGE_ABANDONED = Counter("triage_abandoned_total", "Tickets routed to review without a validated model decision", ["reason"])
   ```
 
 ### 2. 40-Minute Step-by-Step Build (`app/metrics.py`, `app/main.py`, `docker-compose.yml`)
-1. Create `app/metrics.py` defining the three Prometheus metrics above (`TICKETS_TOTAL`, `TRIAGE_LATENCY`, `VALIDATION_RETRIES`).
+1. Create `app/metrics.py` defining these Prometheus metrics (`TICKETS_TOTAL`, `TRIAGE_LATENCY`, `VALIDATION_RETRIES`, `TRIAGE_ABANDONED`). Increment `TRIAGE_ABANDONED` when triage returns `None`, labelled by the terminal reason such as `no_evidence`, `llm_auth`, or `llm_retries_exhausted`; this makes a worker that is up but cannot triage visible.
 2. Add `GET /metrics` in `app/main.py` returning `Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)`.
 3. Update `workers/triage_worker.py` to time each ticket (`time.perf_counter()`), observe the elapsed seconds with `TRIAGE_LATENCY.observe(...)`, and increment `TICKETS_TOTAL.labels(...).inc()`.
 4. Create a 6-line `prometheus.yml` file configured to scrape `api:8000` every 15 seconds, and add a `prometheus` service (`image: prom/prometheus:latest`, port `9090:9090`) to `docker-compose.yml`.

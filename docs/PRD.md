@@ -4,7 +4,7 @@
 * **Who this is for:** A beginner builder who wants to code every line themselves—without hunting through dozens of dense external docs—so you can explain *how* and *why* the system works in interviews.
 * **Daily Pace:** 28 Days @ 1 Hour/Day (15-min Plain-English Mini-Lesson -> 40-min Micro-Steps -> 5-min Check).
 * **Cost:** **$0** (Runs 100% locally on Ubuntu/Linux using Docker + free Groq & OpenRouter API tiers).
-* **Canonical Standards Locked:** `SOP-101` to `SOP-110` · `BAAI/bge-small-en-v1.5` (384 dims) · `FastMCP` · `X-API-Key` · CI Eval Gate (`100%` Schema, `100%` Injection Block, `>=95%` HITL Routing, `>=90%` Citation Recall).
+* **Canonical Standards Locked:** `SOP-101` to `SOP-108`, `SOP-202`, and `SOP-303` · `BAAI/bge-small-en-v1.5` (384 dims) · MCP SDK `MCPServer` · `X-API-Key` · CI Eval Gate targets (`100%` Schema, `100%` Injection Block, `>=95%` HITL Routing, `>=90%` Citation Recall).
 
 ---
 
@@ -14,23 +14,25 @@ Before writing a single line of code, read this table once. Every "scary" engine
 
 | Technical Term | Everyday Analogy | What It Actually Does in Our Project |
 | :--- | :--- | :--- |
-| **Docker & Docker Compose** | **Pre-packed lunchboxes** | Runs our Python app, Postgres database, Redis queue, and Prometheus monitor in isolated boxes on Ubuntu so nothing breaks your laptop's Python setup. |
+| **Docker & Docker Compose** | **Pre-packed lunchboxes** | Runs the Python app, Postgres database, and Redis queue; a Prometheus monitor is planned. |
 | **REST API (FastAPI)** | **Restaurant waiter** | Takes incoming ticket orders (`POST /v1/tickets`), checks if the order makes sense, hands it to the kitchen, and gives the customer a receipt ID immediately. |
 | **Pydantic V2** | **Strict form inspector** | Checks that incoming tickets—and outgoing AI decisions—have the exact fields and data types required (no missing fields or made-up severity levels). |
 | **PostgreSQL (`tickets` table)** | **Live order board** | Stores every ticket's current status (`RECEIVED`, `PENDING_APPROVAL`, `EXECUTED`) and final AI triage result. |
 | **Append-Only Audit Log** | **Bank passbook** | A separate database table (`audit_events`) where we only *add* new lines at the bottom—never edit or erase old lines—so compliance auditors see every step. |
 | **Idempotency Key** | **Duplicate-receipt blocker** | A unique ID sent by the caller (`Idempotency-Key: req-123`). If bad Wi-Fi makes them send the same ticket twice, we return the first ticket instead of creating a duplicate. |
 | **Redis Queue (`LPUSH` / `BRPOP`)** | **Kitchen ticket spike** | AI takes 2–3 seconds to think. Instead of making the user wait, the API drops the `ticket_id` onto Redis in 2 milliseconds, and a background worker picks it up right away. |
-| **Hybrid Search (`pgvector` + BM25)** | **Librarian using both Index + Meaning** | Combines exact keyword matching (finds `"SOP-202"` even if phrasing differs) with meaning matching (knows `"too warm"` means `"temperature excursion"`). |
-| **MCP (`FastMCP` Server)** | **USB-C port for AI tools** | Instead of letting the AI poke around our database freely, we give it 3 locked, read-only "USB-C tools" (`search_sop_policy`, `get_service_sla_stats`, `check_duplicate_tickets`). |
+| **Hybrid Search (`pgvector` + PostgreSQL full-text search)** | **Librarian using both Index + Meaning** | Combines exact keyword matching (finds `"SOP-202"` even if phrasing differs) with meaning matching (knows `"too warm"` means `"temperature excursion"`). |
+| **MCP SDK (`MCPServer`)** | **USB-C port for AI tools** | The prototype exposes three narrow, read-only tools (`search_sop_policy`, `get_service_sla_stats`, `check_duplicate_tickets`). |
 | **Finite State Machine (FSM)** | **Board game with strict arrows** | Forces every ticket along legal paths (`RECEIVED -> CONTEXT_GATHERED -> TRIAGED -> PENDING_APPROVAL/AUTO_APPROVED`). The AI cannot jump straight to `EXECUTED`. |
-| **Human-in-the-Loop (HITL)** | **Manager override key** | High-risk tickets, low-confidence guesses, or prompt-injection tricks automatically pause at `PENDING_APPROVAL` until a human with an `approver` key signs off. |
-| **Prometheus (`GET /metrics`)** | **Car dashboard gauges** | Tracks live speed (`p95 latency`—how fast the slowest 5% of tickets finish), retry counts, and errors so we spot slowdowns before users complain. |
-| **Golden Eval Gate** | **Final driving test** | A list of 20 tricky test tickets (`golden_cases.json`). Before we ship any prompt change, a script tests all 20 cases and blocks the release if accuracy drops. |
+| **Human-in-the-Loop (HITL, planned)** | **Manager override key** | Approval routing and the approval endpoint are planned; high-risk tickets do not yet pause for an approver. |
+| **Prometheus (`GET /metrics`, planned)** | **Car dashboard gauges** | Planned metrics for latency, retries, and errors; the endpoint and instrumentation are not implemented yet. |
+| **Golden Eval Gate (planned)** | **Final driving test** | A planned 20-case suite (`golden_cases.json`); the cases, runner, and blocking release check are not implemented yet. |
 
 ---
 
-## 2. How a Ticket Moves Through Your System (Visual Blueprint)
+## 2. How a Ticket Moves Through Your System (Target Blueprint)
+
+The worker currently transitions queued tickets to `PROCESSING`; triage, approval, metrics, and provider failover are not wired into the worker.
 
 ```text
 [1. User / Swagger UI]
@@ -44,12 +46,12 @@ Before writing a single line of code, read this table once. Every "scary" engine
                                      ▼  Background Worker picks up `ticket_id` (`BRPOP`)
 [3. Python Triage Worker]
        │
-       ├──► Calls 3 Read-Only MCP Tools (`FastMCP` server):
-       │      • Tool 1: `search_sop_policy` (Hybrid Search over SOP-101 to SOP-110)
+       ├──► Calls 3 Read-Only MCP Tools (`MCPServer`):
+       │      • Tool 1: `search_sop_policy` (Hybrid search over indexed SOPs)
        │      • Tool 2: `get_service_sla_stats` (Checks recent failures for that service)
        │      • Tool 3: `check_duplicate_tickets` (Checks if same issue is already open)
        │
-       ├──► Asks LLM (Groq Free Tier -> OpenRouter Fallback) for a JSON decision
+       ├──► Calls Groq triage helper (not worker-wired); OpenRouter fallback planned
        ├──► Pydantic V2 Inspector checks JSON + verifies cited SOP ID actually exists
        │      (If invalid, sends exact error back to LLM to self-correct — max 2 retries)
        │
@@ -57,7 +59,7 @@ Before writing a single line of code, read this table once. Every "scary" engine
               ├── LOW/MEDIUM risk + confidence >= 0.80 ──► `AUTO_APPROVED`
               └── HIGH/CRITICAL or confidence < 0.80 or Injection ──► `PENDING_APPROVAL`
                                                                             │
-                                     Human Reviewer calls `/approve` ◄──────┘ (Approver Key)
+                                     Planned `/approve` endpoint ◄────────────┘ (Approver Key)
                                             │
                                             ▼
                                        `EXECUTED`
@@ -72,15 +74,17 @@ In regulated companies (life sciences, healthcare, logistics, fintech), teams ge
 
 ### Who Uses This Product?
 1. **Submitter (`sub-key-123`):** Any team member or system reporting an issue. Gets an instant tracking ID without waiting for AI.
-2. **Approver (`app-key-999`):** A compliance or operations manager who reviews flagged `PENDING_APPROVAL` tickets and signs off (`POST /v1/tickets/{id}/approve`).
-3. **Product & Platform Owner (You):** Monitors speed and quality via Prometheus (`http://localhost:9090`) and runs the 20-case evaluation suite before updating prompts.
+2. **Approver (planned):** A compliance or operations manager who will review flagged tickets; `POST /v1/tickets/{id}/approve` is not implemented.
+3. **Product & Platform Owner (You):** Prometheus monitoring and the 20-case evaluation suite are planned, not currently available.
 
 ### Non-Negotiable Rules & Release Targets
+
+Rules 3–5 are release criteria, not measured results; none has been measured yet.
 * **Rule 1 (No Duplicate Tickets):** Re-sending the same `Idempotency-Key` always returns the original ticket (`HTTP 200`).
 * **Rule 2 (Uneditable History):** Every status change appends a timestamped row to `audit_events`. Nothing is ever deleted or overwritten.
 * **Rule 3 (Zero Made-Up Policies):** Every AI decision must pass Pydantic schema checks (**100% Schema Pass Rate**) and cite real SOP IDs retrieved by our search tool (**>= 90% Citation Recall**).
 * **Rule 4 (Safety First):** Any `HIGH`/`CRITICAL` ticket, confidence score `< 0.80`, or prompt-injection attempt must pause at `PENDING_APPROVAL` (**100% Injection Block Rate**, **>= 95% HITL Routing Accuracy**).
-* **Rule 5 (Fast Response):** API accepts tickets in **< 100 ms**; background AI triage finishes in **< 3.0 seconds (p95)**.
+* **Rule 5 (Separate Latency Objectives):** API accepts tickets in **< 100 ms**. Background triage targets **< 8.0 seconds (p95)**, measured from context-ready to validated decision; the bounded budget is up to three provider attempts, with a 5-second request timeout and short backoff. The tail can exceed 8 seconds, so the p95 objective must be measured and is not guaranteed by the retry cap.
 
 ---
 
@@ -108,7 +112,7 @@ docker --version && docker compose version && python3 --version
 
 ### Step B: Get Your Two Free LLM API Keys ($0 Cost)
 1. **Primary Fast LLM (Groq):** Go to `console.groq.com`, sign up for a free account, create an API key, and save it as `GROQ_API_KEY` (we will use `llama-3.3-70b-versatile`).
-2. **Backup Fallback LLM (OpenRouter):** Go to `openrouter.ai`, sign up for a free account, create an API key, and save it as `OPENROUTER_API_KEY` (we will use `mistralai/mistral-7b-instruct:free`).
+2. **Planned Backup Provider (not wired into the current prototype):** OpenRouter failover is planned for Day 21; do not configure an `OPENROUTER_API_KEY` for the current prototype.
 
 ### Step C: Create Your Project Folder & Empty Files
 ```bash

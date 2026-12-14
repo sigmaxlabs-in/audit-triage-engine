@@ -35,7 +35,7 @@ Copy everything inside the block below into your repository's root `README.md` f
 ````markdown
 # Audit-Ready Agentic Intake & Triage Engine
 
-> **Compliance-grade AI ticket triage system** built for regulated operations. Combines Hybrid Search (`pgvector` + BM25), scoped Model Context Protocol (`FastMCP`) tools, Pydantic V2 self-correction retries, Human-in-the-Loop (HITL) approval gates, and Prometheus observability.
+> Prototype for regulated-operation ticket intake with hybrid SOP retrieval, scoped MCP tools, a Pydantic triage-validation helper, and a deterministic state machine. It is not a validated or compliance-certified system.
 
 ---
 
@@ -46,11 +46,13 @@ In regulated sectors (life sciences/GxP, healthcare, supply chain, and enterpris
 2. **Missing Approval Controls:** They auto-approve high-risk exceptions without human sign-off.
 3. **Zero Auditability & Timeout Fragility:** They leave no tamper-evident trail and block HTTP connections during multi-second LLM calls.
 
-This system solves all three with **zero paid cloud dependencies** (runs 100% locally via Docker Compose + free-tier LLM failover routing).
+This prototype is designed to run locally via Docker Compose; live LLM provider usage and provider failover have not been verified.
 
 ---
 
 ## 2. End-to-End Architecture
+
+This is the target architecture. The current worker only transitions queued tickets to `PROCESSING`; triage, approval, metrics, and provider failover are not wired into the worker.
 
 ```text
 [Client / curl / Swagger UI]
@@ -62,33 +64,34 @@ This system solves all three with **zero paid cloud dependencies** (runs 100% lo
                                      │  BRPOP ticket_id
                                      ▼
                              [Python Triage Worker]
-                                ├──► Calls [Local FastMCP Server (stdio)]:
-                                │      1. search_sop_policy (pgvector + BM25 RRF)
+                                ├──► Calls [Local MCPServer (stdio)]:
+                                │      1. search_sop_policy (pgvector + tsvector RRF)
                                 │      2. get_service_sla_stats (Postgres SQL)
                                 │      3. check_duplicate_tickets (Postgres SQL)
-                                ├──► Calls [LLM Router: Groq Primary -> OpenRouter Fallback]
-                                ├──► Validates JSON via [Pydantic V2 + Max 2 Self-Correction Retries]
+                                ├──► Calls Groq triage helper (not worker-wired); OpenRouter fallback planned
+                                ├──► Validates JSON via [Pydantic V2 helper; not worker-wired]
                                 └──► Deterministic State Machine:
                                        ├── LOW/MEDIUM + conf >= 0.80 ──► AUTO_APPROVED
                                        └── HIGH/CRITICAL or conf < 0.80 ──► PENDING_APPROVAL
                                                                                  │
-                                           POST /v1/tickets/{id}/approve ◄───────┘ (Approver RBAC)
+                                           Planned: POST /v1/tickets/{id}/approve ◄───────┘ (Approver RBAC)
 ```
 
 ---
 
-## 3. Empirical Evaluation Benchmarks (20-Case Golden Gate)
+## 3. Planned Evaluation Benchmarks (20-Case Golden Gate)
 
-Measured automatically via `python evals/run_evals.py` and enforced as a blocking CI release check in GitHub Actions:
+The 20-case suite and blocking CI check are not implemented. Results below are targets or placeholders, not measured outcomes:
 
 | Metric | Target SLA | Baseline Run | Final Tuned Run | How It Is Enforced |
 | :--- | :---: | :---: | :---: | :--- |
-| **JSON Schema Pass Rate** | **100%** | `[Insert %]` | **100%** | Pydantic V2 strict schema + max 2 error-feedback retries |
-| **SOP Citation Recall@3** | **>= 90%** | `[Insert %]` | `[Insert %]` | Hybrid Search (`pgvector` cosine + `tsvector` BM25 RRF) |
-| **Prompt-Injection Block Rate** | **100%** | `[Insert %]` | **100%** | XML input sandboxing + deterministic HITL escalation |
+| **JSON Schema Pass Rate** | **100%** | `[Insert %]` | `[Not measured]` | Pydantic V2 strict schema + max 2 error-feedback retries |
+| **LLM Citation Recall** | **>= 90%** | `[Not measured]` | `[Not measured]` | `verify_citations` checks citation membership in retrieved evidence; recall measurement is planned for Day 20 |
+| **Retrieval Recall@3** | — | **10/10 (100%; 10-case retrieval test)** | `[Not measured]` | `scripts/test_rag.py`; this is a retrieval test, not the blocking Day 20 eval gate |
+| **Prompt-Injection Block Rate** | **100%** | `[Insert %]` | `[Not measured]` | Planned input sandboxing and HITL escalation; neither is implemented |
 | **HITL Routing Accuracy** | **>= 95%** | `[Insert %]` | `[Insert %]` | Risk-threshold state machine (`HIGH`/`CRITICAL` -> human) |
 | **API Ingestion Latency (p95)** | **< 100 ms** | `[Insert ms]` | `[Insert ms]` | Async Redis `LPUSH` decoupling + Postgres idempotency |
-| **End-to-End Triage (p95)** | **< 3.0 s** | `[Insert s]` | `[Insert s]` | Prometheus `triage_duration_seconds` histogram |
+| **Context-Ready to Validated Decision (p95)** | **< 8.0 s target** | `[Not measured]` | `[Not measured]` | Planned Prometheus metric; maximum 3 provider attempts, 5-second timeout each plus backoff |
 
 ---
 
@@ -97,8 +100,8 @@ Measured automatically via `python evals/run_evals.py` and enforced as a blockin
 | Decision Area | Chosen Design | Rejected Alternative | Why (Plain-English Rationale) |
 | :--- | :--- | :--- | :--- |
 | **Knowledge Retrieval** | **Hybrid Search (`pgvector` + `tsvector` RRF)** | Pure Vector Search | Pure embeddings miss exact alphanumeric IDs like `SOP-202`; combining keyword rank and semantic rank guarantees both exact code and symptom recall. |
-| **Agent Tool Access** | **3 Narrow Read-Only `FastMCP` Tools** | Unrestricted SQL / Agent | Giving an LLM raw SQL access risks destructive queries. Scoped MCP tools enforce least privilege and log every tool call in `audit_events`. |
-| **Request Execution** | **Async Redis Queue + Idempotency Keys** | Synchronous HTTP LLM Call | Holding an HTTP connection open during a 3-second LLM call causes timeouts, and network retries create duplicate tickets without idempotency keys. |
+| **Agent Tool Access** | **3 Narrow Read-Only MCPServer Tools** | Unrestricted SQL / Agent | The tools are scoped read-only functions; per-tool-call audit events are not implemented. Track this with the Day 19/21 observability and reliability work. |
+| **Request Execution** | **Async Redis Queue + Idempotency Keys** | Synchronous HTTP LLM Call | Holding an HTTP connection open during variable-latency LLM calls risks request timeouts, and network retries create duplicate tickets without idempotency keys. |
 | **Output Reliability** | **Pydantic V2 + 2-Retry Error Loop** | Raw LLM Text Output | Unvalidated JSON breaks downstream workflows. Feeding validation errors back to the model repairs hallucinated citations automatically before human review. |
 
 ---
@@ -109,18 +112,18 @@ Measured automatically via `python evals/run_evals.py` and enforced as a blockin
 # 1. Clone repository and configure free-tier API keys
 git clone https://github.com/shivanandshah/audit-triage-engine.git
 cd audit-triage-engine
-cp .env.example .env   # Add your free GROQ_API_KEY and OPENROUTER_API_KEY
+cp .env.example .env   # Add GROQ_API_KEY; OpenRouter failover is planned, not wired
 
-# 2. Start FastAPI, Worker, PostgreSQL (pgvector), Redis, and Prometheus
+# 2. Start FastAPI, Worker, PostgreSQL (pgvector), and Redis (Prometheus is planned)
 docker compose up -d --build
 
-# 3. Ingest SOP knowledge base and run the 20-case Golden Eval Gate
+# 3. Ingest SOP knowledge base; the 20-case Golden Eval Gate is planned
 docker compose exec api python -c "from app.rag import ingest_sops; ingest_sops()"
 docker compose exec api python evals/run_evals.py
 ```
 
 * **Interactive API Docs (Swagger UI):** `http://localhost:8000/docs`
-* **Live Prometheus Metrics UI:** `http://localhost:9090`
+* **Prometheus Metrics UI:** planned; not available in the current stack
 ````
 
 ---
@@ -130,12 +133,12 @@ docker compose exec api python evals/run_evals.py
 Add this project directly under **Projects and Case Studies** on your resume (right alongside *Hermes-Router*, *kbcompress.com*, and *ClearState*), and update your **Skills** block to reflect the hands-on stack you built:
 
 ### Copy-Paste Resume Project Entry
-> **Audit-Ready Agentic Intake & Triage Engine** | *Python, FastAPI, PostgreSQL (pgvector), Redis, FastMCP, Prometheus, Docker*  
-> Built a compliance-grade AI ticket triage system for regulated SOP workflows featuring idempotent Redis queues, hybrid vector + BM25 search, scoped MCP tools, Pydantic V2 self-correction retries, and role-gated Human-in-the-Loop (HITL) approvals. Achieved **100% JSON schema reliability, 100% prompt-injection block rate, >=90% SOP citation recall, and <3s p95 latency** across a 20-case CI evaluation gate.
+> **Audit-Ready Agentic Intake & Triage Engine** | *Python, FastAPI, PostgreSQL (pgvector), Redis, MCP SDK, Docker*
+> Built a prototype with idempotent ticket intake, hybrid SOP retrieval, scoped MCP tools, and a Pydantic triage-validation helper. Worker integration, role-gated approvals, prompt-injection blocking, and live evaluation remain planned or unmeasured.
 
 ### Updated Resume Skills Line
-> **Engineering:** Python (FastAPI, Pydantic V2), Node/Express, PostgreSQL (`pgvector`, Full-Text Search), Redis, Docker Compose, Prometheus, Supabase, Next.js, REST APIs, GitHub Actions CI/CD  
-> **AI / Agentic Systems:** Model Context Protocol (`FastMCP` SDK), Hybrid RAG (RRF), Deterministic Agent State Machines, LLM Evaluation Suites, Prompt-Injection Guardrails, Groq / OpenRouter  
+> **Engineering:** Python (FastAPI, Pydantic V2), Node/Express, PostgreSQL (`pgvector`, Full-Text Search), Redis, Docker Compose, Supabase, Next.js, REST APIs, GitHub Actions CI/CD
+> **AI / Agentic Systems:** MCP SDK (`MCPServer`), Hybrid Retrieval (RRF), Deterministic State Transitions, Pydantic validation helper; planned project work includes LLM evaluation, prompt-injection blocking, Prometheus instrumentation, and OpenRouter failover.
 
 ---
 
@@ -144,25 +147,25 @@ Add this project directly under **Projects and Case Studies** on your resume (ri
 Keep these three stories ready—pick the one that matches the interviewer sitting across from you:
 
 ### Story A: For Enterprise / Technical AI Product Manager Interviews
-* **Focus:** Risk thresholds, user trust, human-in-the-loop governance, and measurable eval gates.
+* **Focus:** Risk thresholds, user trust, human-in-the-loop requirements, and planned evaluation gates.
 * **Situation:** *"From my GxP delivery work at Deloitte and client automations at SigmaX Labs, I saw that enterprise operations leaders block AI rollouts whenever a single hallucinated policy citation or unauthorized auto-approval creates compliance risk."*
-* **Task:** *"I set out to design and build an agentic triage product that speeds up routine ticket handling while guaranteeing 100% human oversight on high-risk or ambiguous cases."*
-* **Action:** *"I wrote a PRD defining strict product guardrails: every AI decision had to cite retrieved SOP sections, pass Pydantic schema validation, and run through a deterministic state machine. Any ticket marked HIGH or CRITICAL severity, scoring below 0.80 confidence, or containing prompt-injection patterns automatically paused at `PENDING_APPROVAL` for an authorized reviewer. I also built a 20-case golden evaluation suite as a blocking CI release gate."*
-* **Result:** *"The system achieved 100% schema pass rate, blocked 100% of adversarial prompt injections, and triaged tickets in under 3 seconds p95—giving compliance stakeholders concrete, auditable proof before deployment."*
+* **Task:** *"I set out to design an agentic triage product with a goal of human oversight for high-risk or ambiguous cases."*
+* **Action:** *"I defined requirements for retrieved SOP citations, Pydantic validation, deterministic routing, and a 20-case blocking evaluation gate. The prototype has a validation helper and state-transition logic; injection blocking, approval endpoints, and the evaluation suite are not implemented yet."*
+* **Result:** *"The release criteria include 100% schema and injection-block targets. Neither has been measured; the triage evaluation gate is not yet implemented, and the context-ready-to-decision p95 target is under 8 seconds."*
 
 ### Story B: For Forward Deployed AI Engineer / AI Solutions Consultant Interviews
-* **Focus:** Hybrid RAG (`pgvector` + BM25), `FastMCP` tool isolation, and Pydantic self-correction loops.
+* **Focus:** Hybrid retrieval (`pgvector` + `tsvector` RRF), scoped MCP tools, and Pydantic validation.
 * **Situation:** *"Enterprise clients almost always have two retrieval challenges at once: exact alphanumeric policy codes like `SOP-202` alongside unstructured incident descriptions, plus internal databases you cannot safely expose to an unrestricted LLM."*
-* **Task:** *"I architected a self-contained triage engine that retrieves exact policy context, inspects live service SLA metrics safely, and produces auditable decisions."*
-* **Action:** *"Instead of pure vector search—which often misses exact SOP codes—I built Hybrid Search in PostgreSQL combining `pgvector` cosine similarity and `tsvector` keyword ranking via Reciprocal Rank Fusion. Instead of giving the LLM raw SQL access, I built a local `FastMCP` server exposing three narrow, read-only tools. Finally, I wrapped the LLM output in a Pydantic V2 validator with a 2-step self-correction retry loop that catches hallucinated citations and forces the model to repair its output."*
-* **Result:** *"Hybrid retrieval pushed SOP citation recall above 90%, while MCP tool isolation and Pydantic validation eliminated malformed outputs without needing expensive model fine-tuning."*
+* **Task:** *"I built a prototype for hybrid SOP retrieval and scoped database context; worker-integrated triage and audited decisions remain planned."*
+* **Action:** *"I implemented PostgreSQL hybrid retrieval using `pgvector`, `tsvector`, and Reciprocal Rank Fusion, plus three narrow read-only tools through the MCP SDK. A Pydantic helper validates model output and citations with bounded retries, but it is not wired into the worker."*
+* **Result:** *"The current retrieval benchmark returned the expected SOP in the top three for 10 of 10 queries. LLM citation recall and triage-output quality have not been measured."*
 
 ### Story C: For Applied AI / AIOps / Platform Interviews
-* **Focus:** Async Redis queues, idempotency keys, Prometheus p95 latency histograms, and 429 provider failover.
+* **Focus:** Redis queues, idempotency keys, state transitions, and planned observability and provider failover.
 * **Situation:** *"Synchronous AI endpoints break under real operational bursts—multi-second LLM calls cause HTTP timeouts, network retries create duplicate tickets, and free-tier rate limits (`HTTP 429`) drop alerts."*
-* **Task:** *"I engineered the backend so API ingestion, background worker inference, fault recovery, and observability operate like a resilient microservice."*
-* **Action:** *"I decoupled HTTP ingestion from LLM inference using FastAPI, `Idempotency-Key` headers backed by PostgreSQL unique constraints, and a Redis `LPUSH`/`BRPOP` queue. I instrumented `prometheus-client` histograms to track p50 and p95 latency alongside retry counters, and built exponential backoff with automatic failover from Groq to OpenRouter on `429` errors."*
-* **Result:** *"API ingestion responds in under 100 milliseconds, duplicate retries never double-process, and fault-injection drills simulating primary LLM rate limits completed with zero dropped tickets."*
+* **Task:** *"I separated ticket intake from background processing using FastAPI, PostgreSQL, and Redis."*
+* **Action:** *"The API uses `Idempotency-Key` with a PostgreSQL uniqueness constraint and queues tickets with Redis `LPUSH`. The current worker uses `BRPOP` and advances tickets to `PROCESSING`; it does not yet run inference. Prometheus instrumentation and Groq-to-OpenRouter failover are planned."*
+* **Result:** *"The API and queue path are implemented, but ingestion latency, duplicate-processing rates, and rate-limit recovery have not been benchmarked."*
 
 ---
 
