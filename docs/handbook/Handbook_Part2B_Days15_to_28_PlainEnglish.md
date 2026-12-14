@@ -13,35 +13,46 @@
 
 ## Day 15: The Traffic Light Rules (Finite State Machine)
 
+> **Implementation note — Deviation G:** the target blueprint omits the worker's `PROCESSING` state. The implementation uses it as an in-flight marker and allows `RECEIVED -> PROCESSING -> CONTEXT_GATHERED`; the transition table below is intentionally reconciled to that path rather than copied verbatim. Existing disposable development audit rows were backfilled into `audit_events.seq` using `ROW_NUMBER() OVER (ORDER BY created_at, event_id)`. This is a best-effort reconstruction because `created_at` is transaction-start time and the UUID tiebreaker is arbitrary; production history would need a defensible source of ordering.
+
 ### 1. 15-Minute Plain-English Mini-Lesson
 * **Everyday Analogy:** Think of a **board game board** with arrows drawn between squares. You can move from `Start` → `Roll Dice` → `Draw Card` → `Finish`, and you can never teleport straight from `Start` to `Finish` by skipping the rules. A **Finite State Machine (FSM)** is that exact game board in Python—a strict list of allowed jumps between statuses (`RECEIVED` → `CONTEXT_GATHERED` → `TRIAGED` → `AUTO_APPROVED` or `PENDING_APPROVAL` → `EXECUTED`).
 * **Why Enterprise AI Needs This:** In interviews, hiring managers hate unconstrained `while True` agent loops because they wander off-script and cost unpredictable money. A state machine guarantees that every ticket follows the exact same auditable path and routes risky tickets to a human automatically.
 * **The Exact Python Building Blocks You Need:**
   ```python
-  # 1. Define legal moves as a dictionary mapping current_state -> allowed_next_states
+  # 1. Define legal moves, including the worker's in-flight state.
   VALID_TRANSITIONS = {
-      "RECEIVED": ["CONTEXT_GATHERED", "FAILED"],
-      "CONTEXT_GATHERED": ["TRIAGED", "PENDING_APPROVAL"],
+      "RECEIVED": ["PROCESSING", "CONTEXT_GATHERED", "FAILED"],
+      "PROCESSING": ["CONTEXT_GATHERED", "FAILED"],
+      "CONTEXT_GATHERED": ["TRIAGED", "PENDING_APPROVAL", "FAILED"],
       "TRIAGED": ["AUTO_APPROVED", "PENDING_APPROVAL"],
       "PENDING_APPROVAL": ["EXECUTED", "REJECTED"],
+      "AUTO_APPROVED": ["EXECUTED"],
+      "EXECUTED": [],
+      "REJECTED": [],
+      "FAILED": [],
   }
 
-  # 2. Check before updating Postgres
-  def assert_valid_transition(current_state: str, next_state: str):
-      allowed = VALID_TRANSITIONS.get(current_state, [])
-      if next_state not in allowed:
+  # 2. Distinguish an unknown state name from a known but illegal move.
+  def assert_valid_transition(current_state: str, next_state: str) -> None:
+      if current_state not in VALID_TRANSITIONS:
+          raise ValueError(f"Unknown current state: {current_state}")
+      if next_state not in VALID_TRANSITIONS:
+          raise ValueError(f"Unknown next state: {next_state}")
+      if next_state not in VALID_TRANSITIONS[current_state]:
           raise ValueError(f"Illegal state jump: {current_state} -> {next_state}")
   ```
 
 ### 2. 40-Minute Step-by-Step Build (`app/agent.py`)
 1. Open `app/agent.py` and define the `VALID_TRANSITIONS` dictionary shown above.
-2. Write `transition_ticket(conn, ticket_id: str, current_state: str, next_state: str, actor: str, details: dict)`:
+2. Write `transition_ticket(conn, ticket_id: str, current_state: str, next_state: str, actor: str, details: dict)` as the only function that updates an existing ticket's state:
    * First call `assert_valid_transition(current_state, next_state)`.
-   * Run `UPDATE tickets SET status = %s WHERE id = %s` in Postgres.
+   * Compare-and-swap with `UPDATE tickets SET status = %s WHERE id = %s AND status = %s RETURNING id`; fail if no row is returned.
    * Call `log_audit_event(conn, ticket_id, current_state, next_state, actor, details)` so every move is permanently recorded.
+   * Leave commit and rollback to the caller so the status and audit row share one transaction.
 3. Write `decide_next_state(triage_data: dict) -> str` implementing your deterministic risk rules:
-   * Return `"PENDING_APPROVAL"` if `triage_data["severity"]` is `"HIGH"` or `"CRITICAL"`, OR `triage_data["confidence_score"] < 0.80`, OR `len(triage_data["cited_sop_ids"]) == 0`.
-   * Otherwise return `"AUTO_APPROVED"`.
+   * Return `"PENDING_APPROVAL"` for HIGH/CRITICAL or unknown severity, confidence below 0.80 or malformed/missing confidence, empty/malformed citations, or non-empty `tool_errors`.
+   * Otherwise return `"AUTO_APPROVED"`. Day 17 adds the prompt-injection check before this return.
 
 ### 3. 5-Minute Done Check
 * Run a quick one-liner test in your terminal:
@@ -129,7 +140,7 @@
    * Fetch the ticket row from Postgres (`status` must be `RECEIVED`).
    * Call `gather_mcp_context(ticket)` (Day 13) and transition state to `CONTEXT_GATHERED`.
    * Call `run_triage_with_retries(ticket, context)` (Day 16) and save the resulting JSON into `tickets.triage_result`, transitioning state to `TRIAGED`.
-   * Call `decide_next_state(triage_data)` (Day 15) and transition state to either `AUTO_APPROVED` or `PENDING_APPROVAL`.
+   * Call `decide_next_state(triage_data)` (Day 15) and transition state to either `AUTO_APPROVED` or `PENDING_APPROVAL`. For `AUTO_APPROVED`, use two legal hops: `CONTEXT_GATHERED -> TRIAGED -> AUTO_APPROVED`; do not jump directly because that edge is intentionally disallowed.
 2. Wrap the worker loop in a top-level `try ... except Exception as e:` block so one bad ticket logs an error and transitions to `FAILED` instead of crashing the entire worker container.
 
 ### 3. 5-Minute Done Check
@@ -198,6 +209,7 @@
 
 ### 1. 15-Minute Plain-English Mini-Lesson
 * **Everyday Analogy:** Before opening a bridge to traffic, engineers drive 10 heavy trucks across it at once to verify nothing bends or cracks. Sending a **15-ticket burst** proves your Redis queue absorbs sudden traffic spikes smoothly without timing out FastAPI or crashing Postgres.
+* **Failure-handling debt to address in this drill:** the current worker uses `BRPOP`, which removes a ticket before processing. A worker crash after pop can strand a ticket in `RECEIVED`. Test an at-least-once queue using `BRPOPLPUSH` or `LMOVE` to a processing list, acknowledge only after the database commit, and add visibility for tickets stuck in `RECEIVED` for more than five minutes.
 
 ### 2. 40-Minute Step-by-Step Build (`scripts/burst_test.py` & `docs/ARCHITECTURE.md`)
 1. Write a 20-line script `scripts/burst_test.py` using `httpx` that fires 15 tickets rapidly at `POST /v1/tickets` and prints the ingestion response time for each (verifying all 15 accept in `< 100 ms`).

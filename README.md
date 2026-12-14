@@ -4,7 +4,7 @@ This project is a Python prototype for ticket intake in regulated operations, wh
 
 ## Architecture blueprint
 
-This is the handbook's target flow. Intake, queueing, hybrid retrieval, MCP tools, and the context-gathering helper are implemented. The helper is not yet wired into the queue worker; LLM decisions, schema retries, a formal state machine, and human approval are also planned.
+This is the handbook's target flow. Intake, queueing, hybrid retrieval, MCP tools, and the context-gathering helper are implemented. The worker now uses a compare-and-swap finite state machine for its `PROCESSING` transition; full triage, schema retries, and human approval are planned.
 
 The diagram is retained from the handbook as a target blueprint. Its `FastMCP` label reflects the handbook, while this implementation uses `MCPServer` from MCP SDK 2.3.0; its SOP range and later workflow stages are also aspirational.
 
@@ -49,7 +49,8 @@ The diagram is retained from the handbook as a target blueprint. Its `FastMCP` l
 | Hybrid ranking | pgvector cosine + PostgreSQL `ts_rank` full-text ranking combined with reciprocal-rank fusion (not BM25 proper) | `grep -nE "embedding <=>|ts_rank|rrf_score" app/rag.py` |
 | Scoped MCP tools | `search_sop_policy`, `get_service_sla_stats`, `check_duplicate_tickets` | `docker compose exec -T api python -c "import asyncio; from app.mcp_server import mcp; print([tool.name for tool in asyncio.run(mcp.list_tools())])"` |
 | Duplicate context | **3 sampled of 18 matching billing tickets** | `docker compose exec -T api python -c "from app.mcp_server import check_duplicate_tickets; r=check_duplicate_tickets('billing'); print('sample:', len(r['open_tickets']), 'total:', r['matching_total'])"` |
-| Context audit trail | `PROCESSING → CONTEXT_GATHERED`, including cited SOP IDs and separate duplicate sample/total counts | `docker compose exec -T db psql -U postgres -d triage -c "SELECT from_state, to_state, actor, details FROM audit_events WHERE to_state='CONTEXT_GATHERED' ORDER BY created_at DESC LIMIT 1;"` |
+| Context audit trail | `PROCESSING → CONTEXT_GATHERED`, including cited SOP IDs and separate duplicate sample/total counts | `docker compose exec -T db psql -U postgres -d triage -c "SELECT from_state, to_state, actor, details FROM audit_events WHERE to_state='CONTEXT_GATHERED' ORDER BY seq DESC LIMIT 1;"` |
+| Audit event ordering | Identity-backed monotonic `seq`, backfilled chronologically for disposable dev fixtures | `docker compose exec -T db psql -U postgres -d triage -c "SELECT seq, created_at FROM audit_events ORDER BY seq DESC LIMIT 5;"` |
 
 The measured results above are from the current local dataset and test script; they are not a guarantee of production performance or quality on other data.
 
@@ -105,9 +106,10 @@ Requirements: Docker Compose and curl.
 ## Deliberately not implemented yet
 
 - Human-in-the-loop approval endpoints and routing.
-- A formal finite-state machine for ticket transitions.
 - Wiring context gathering into the worker's queued-ticket flow.
 - LLM triage, structured-output validation, and repair retries.
+- Applying the FSM to the complete triage and approval lifecycle.
+- At-least-once queue delivery: current `BRPOP` is at-most-once, so a worker crash after pop can strand a ticket in `RECEIVED`. Day 21 should move items to a processing list (`BRPOPLPUSH`/`LMOVE`), acknowledge after commit, and add visibility for tickets stuck in `RECEIVED`.
 - Prometheus metrics and the full schema, injection-block, HITL, and citation-recall evaluation gate.
 - A dedicated read-only PostgreSQL role for the MCP server.
 

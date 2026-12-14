@@ -184,10 +184,10 @@ def get_ticket(
             cur.execute(
                 """
                 SELECT event_id, ticket_id, from_state, to_state, actor,
-                       details, created_at
+                       details, created_at, seq
                 FROM audit_events
                 WHERE ticket_id = %s
-                ORDER BY created_at ASC, event_id ASC
+                ORDER BY seq ASC
                 """,
                 (ticket_id,),
             )

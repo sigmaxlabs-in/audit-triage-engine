@@ -5,7 +5,8 @@ import redis
 from redis.retry import Retry
 from redis.backoff import ExponentialBackoff
 
-from app.db import get_conn, log_audit_event
+from app.agent import transition_ticket
+from app.db import get_conn
 
 
 def make_redis_client():
@@ -39,28 +40,36 @@ def run_worker():
         if item is None:
             continue
 
-        ticket_id = uuid.UUID(item[1].decode("utf-8"))
-        conn = get_conn()
+        ticket_id = None
+        conn = None
         try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "UPDATE tickets SET status = 'PROCESSING' WHERE id = %s",
-                    (ticket_id,),
-                )
-            log_audit_event(
+            ticket_id = uuid.UUID(item[1].decode("utf-8"))
+            conn = get_conn()
+            transition_ticket(
                 conn,
                 ticket_id,
                 "RECEIVED",
                 "PROCESSING",
                 "triage_worker",
+                {},
             )
             conn.commit()
-            print(f"Processed ticket {ticket_id}")
-        except Exception:
-            conn.rollback()
-            raise
+            print(f"Moved ticket {ticket_id} to PROCESSING", flush=True)
+        except ValueError as exc:
+            if conn is not None:
+                conn.rollback()
+            print(f"Skipping stale or invalid ticket {ticket_id}: {exc}", flush=True)
+        except Exception as exc:
+            if conn is not None:
+                conn.rollback()
+            print(
+                f"Ticket {ticket_id} failed and was removed from the at-most-once "
+                f"queue: {type(exc).__name__}: {exc}",
+                flush=True,
+            )
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
 
 
 if __name__ == "__main__":
