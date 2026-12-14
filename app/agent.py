@@ -1,17 +1,280 @@
 import json
 import os
 import sys
+import time
 from json import JSONDecodeError
-from typing import Any
+from typing import Any, Callable, Literal
 
+import httpx
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult, TextContent
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.db import get_conn, log_audit_event
 
 
 MCP_TOOL_TIMEOUT_SECONDS = 2.0
+LLM_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+LLM_MODEL = "llama-3.3-70b-versatile"
+LLM_TIMEOUT_SECONDS = 5.0
+LLM_MAX_ATTEMPTS = 3
+LLM_RETRY_BACKOFF_SECONDS = 0.25
+
+
+class TriageDecision(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    category: str
+    severity: Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"]
+    cited_sop_ids: list[str]
+    reasoning: str
+    recommended_action: str
+    confidence_score: float = Field(ge=0.0, le=1.0)
+
+
+class NoEvidenceError(ValueError):
+    """Raised when citations cannot be checked because retrieval returned no evidence."""
+
+
+class HallucinatedCitationError(ValueError):
+    """Raised when a decision cites an SOP absent from retrieved evidence."""
+
+
+class FencedJSONError(ValueError):
+    """Raised when the model wraps its JSON in Markdown fences."""
+
+
+class NoCitationError(ValueError):
+    """Raised when a decision omits citations despite available SOP evidence."""
+
+
+class LLMConfigurationError(RuntimeError):
+    """Raised when the provider cannot be called because local configuration is absent."""
+
+
+class LLMTransportError(RuntimeError):
+    """Provider request failure with an explicit bounded-retry policy."""
+
+    def __init__(self, reason_code: str, message: str, retryable: bool):
+        super().__init__(message)
+        self.reason_code = reason_code
+        self.retryable = retryable
+
+
+def call_llm(messages: list[dict[str, str]]) -> str:
+    """Synchronously send one chat request; never call from an async request path."""
+    api_key = os.getenv("GROQ_API_KEY")
+    if not api_key or api_key == "paste_your_groq_key_here":
+        raise LLMConfigurationError("GROQ_API_KEY is required for LLM triage")
+
+    try:
+        response = httpx.post(
+            LLM_API_URL,
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "model": LLM_MODEL,
+                "messages": messages,
+                "response_format": {"type": "json_object"},
+            },
+            timeout=LLM_TIMEOUT_SECONDS,
+        )
+    except httpx.TimeoutException as exc:
+        raise LLMTransportError(
+            "llm_timeout", f"LLM request timed out: {exc}", retryable=True
+        ) from exc
+    except httpx.TransportError as exc:
+        raise LLMTransportError(
+            "llm_transport", f"LLM transport failed: {exc}", retryable=True
+        ) from exc
+
+    if response.status_code == 429:
+        raise LLMTransportError(
+            "llm_rate_limited", "LLM provider returned HTTP 429", retryable=True
+        )
+    if response.status_code in (408, 500, 502, 503, 504):
+        raise LLMTransportError(
+            "llm_transient_http",
+            f"LLM provider returned HTTP {response.status_code}",
+            retryable=True,
+        )
+    if response.status_code in (401, 403):
+        raise LLMTransportError(
+            "llm_auth",
+            f"LLM provider rejected credentials with HTTP {response.status_code}",
+            retryable=False,
+        )
+    if response.is_error:
+        raise LLMTransportError(
+            "llm_terminal",
+            f"LLM provider returned non-retryable HTTP {response.status_code}",
+            retryable=False,
+        )
+
+    try:
+        payload = response.json()
+    except JSONDecodeError as exc:
+        raise LLMTransportError(
+            "llm_response",
+            "LLM provider returned a non-JSON response",
+            retryable=True,
+        ) from exc
+    try:
+        content = payload["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise LLMTransportError(
+            "llm_response",
+            "LLM response is missing choices[0].message.content",
+            retryable=False,
+        ) from exc
+    if not isinstance(content, str) or not content:
+        raise LLMTransportError(
+            "llm_response",
+            "LLM response content must be a non-empty string",
+            retryable=False,
+        )
+    return content
+
+
+def verify_citations(
+    decision: TriageDecision, retrieved_chunks: list[dict[str, Any]]
+) -> None:
+    """Require cited SOP IDs to match retrieved evidence after trimming whitespace."""
+    valid_sop_ids = {
+        chunk["sop_id"].strip()
+        for chunk in retrieved_chunks
+        if isinstance(chunk, dict)
+        and isinstance(chunk.get("sop_id"), str)
+        and chunk["sop_id"].strip()
+    }
+    if not valid_sop_ids:
+        raise NoEvidenceError("No SOP evidence is available to verify citations")
+    if not decision.cited_sop_ids or not any(
+        cited_sop_id.strip() for cited_sop_id in decision.cited_sop_ids
+    ):
+        raise NoCitationError("Decision cited no SOP IDs despite available evidence")
+
+    for cited_sop_id in decision.cited_sop_ids:
+        normalized_id = cited_sop_id.strip()
+        if not normalized_id or normalized_id not in valid_sop_ids:
+            raise HallucinatedCitationError(
+                f"Hallucinated SOP ID: {normalized_id or cited_sop_id}"
+            )
+
+
+def _triage_messages(
+    ticket: dict[str, Any], context: dict[str, Any]
+) -> list[dict[str, str]]:
+    system_prompt = (
+        "You are a ticket triage assistant. Return a JSON object with exactly "
+        "category, severity, cited_sop_ids, reasoning, recommended_action, and "
+        "confidence_score. severity must be LOW, MEDIUM, HIGH, or CRITICAL; "
+        "confidence_score must be a number from 0 to 1. Return raw JSON only, "
+        "without Markdown fences. Cite only SOP IDs in the provided evidence and "
+        "include at least one citation when the evidence supports the recommendation."
+    )
+    user_prompt = json.dumps(
+        {"ticket": ticket, "context": context},
+        ensure_ascii=False,
+        default=str,
+    )
+    return [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+        {
+            "role": "user",
+            "content": "Return only raw JSON matching the requested fields; no Markdown.",
+        },
+    ]
+
+
+def _log_triage_attempt(
+    attempt: int, outcome: str, message_count: int, error: str | None = None
+) -> None:
+    detail = f" error={error}" if error else ""
+    print(
+        f"attempt={attempt}/{LLM_MAX_ATTEMPTS} outcome={outcome} "
+        f"messages={message_count}{detail}",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def run_triage_with_retries(
+    ticket: dict[str, Any],
+    context: dict[str, Any],
+    llm_call: Callable[[list[dict[str, str]]], str] | None = None,
+) -> TriageDecision | None:
+    """Validate LLM output and citations, retrying correctable failures at most twice."""
+    sop_matches = context.get("sop_matches")
+    if not isinstance(sop_matches, list) or not any(
+        isinstance(chunk, dict)
+        and isinstance(chunk.get("sop_id"), str)
+        and chunk["sop_id"].strip()
+        for chunk in sop_matches
+    ):
+        _log_triage_attempt(0, "no_evidence", 0, "No SOP evidence to validate")
+        return None
+
+    request_llm = call_llm if llm_call is None else llm_call
+    messages = _triage_messages(ticket, context)
+    expected_message_count = len(messages)
+
+    for attempt in range(1, LLM_MAX_ATTEMPTS + 1):
+        assert len(messages) == expected_message_count
+        try:
+            raw_response = request_llm(messages)
+        except LLMConfigurationError as exc:
+            _log_triage_attempt(attempt, "llm_config", len(messages), str(exc))
+            return None
+        except LLMTransportError as exc:
+            _log_triage_attempt(
+                attempt, exc.reason_code, len(messages), str(exc)
+            )
+            if not exc.retryable:
+                return None
+            if attempt < LLM_MAX_ATTEMPTS:
+                messages[-1]["content"] = (
+                    f"The provider request failed: {exc.reason_code}. Retry with "
+                    "the same required JSON format."
+                )
+                time.sleep(
+                    LLM_RETRY_BACKOFF_SECONDS * (2 ** (attempt - 1))
+                )
+                continue
+            return None
+        try:
+            if raw_response.lstrip().startswith("```"):
+                raise FencedJSONError("Return ONLY raw JSON, without Markdown fences.")
+            decision = TriageDecision.model_validate_json(raw_response)
+            verify_citations(decision, sop_matches)
+        except ValidationError as exc:
+            is_json_decode_error = any(
+                item.get("type") == "json_invalid" for item in exc.errors()
+            )
+            outcome = "json_decode" if is_json_decode_error else "schema"
+            error = str(exc)
+        except HallucinatedCitationError as exc:
+            outcome = "hallucinated_citation"
+            error = str(exc)
+        except NoCitationError as exc:
+            outcome = "no_citation"
+            error = str(exc)
+        except FencedJSONError as exc:
+            outcome = "fence"
+            error = str(exc)
+        else:
+            _log_triage_attempt(attempt, "ok", len(messages))
+            return decision
+
+        _log_triage_attempt(attempt, outcome, len(messages), error)
+        messages[-1]["content"] = (
+            f"Your previous response failed with {outcome}: {error}. "
+            "Correct it and return ONLY raw JSON, without Markdown fences."
+        )
+        assert len(messages) == expected_message_count
+
+    return None
 
 VALID_TRANSITIONS: dict[str, list[str]] = {
     "RECEIVED": ["PROCESSING", "CONTEXT_GATHERED", "FAILED"],

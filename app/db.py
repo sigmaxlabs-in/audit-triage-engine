@@ -112,6 +112,11 @@ def init_db():
                         sql.Identifier(legacy_sequence["sequence_name"]),
                     )
                 )
+            # Converted databases may name the identity sequence audit_events_seq_seq1
+            # while fresh installs use audit_events_seq_seq; dropping leftovers makes
+            # resolution unambiguous and leaves both paths behaviorally identical.
+            # The unique index intentionally aborts startup if audit seq values duplicate.
+            # No current path should trigger the final RuntimeError; it guards future migrations.
             cur.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS audit_events_seq_unique_idx "
                 "ON audit_events (seq)"
