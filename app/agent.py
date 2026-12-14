@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import time
+from dataclasses import dataclass
 from json import JSONDecodeError
 from typing import Any, Callable, Literal
 
@@ -31,6 +32,16 @@ class TriageDecision(BaseModel):
     reasoning: str
     recommended_action: str
     confidence_score: float = Field(ge=0.0, le=1.0)
+
+
+@dataclass(frozen=True)
+class TriageOutcome:
+    decision: TriageDecision | None
+    reason: str
+
+    def __post_init__(self) -> None:
+        if (self.decision is None) == (self.reason == "ok"):
+            raise ValueError("reason must be 'ok' exactly when decision is present")
 
 
 class NoEvidenceError(ValueError):
@@ -204,7 +215,7 @@ def run_triage_with_retries(
     ticket: dict[str, Any],
     context: dict[str, Any],
     llm_call: Callable[[list[dict[str, str]]], str] | None = None,
-) -> TriageDecision | None:
+) -> TriageOutcome:
     """Validate LLM output and citations, retrying correctable failures at most twice."""
     sop_matches = context.get("sop_matches")
     if not isinstance(sop_matches, list) or not any(
@@ -214,7 +225,7 @@ def run_triage_with_retries(
         for chunk in sop_matches
     ):
         _log_triage_attempt(0, "no_evidence", 0, "No SOP evidence to validate")
-        return None
+        return TriageOutcome(None, "no_evidence")
 
     request_llm = call_llm if llm_call is None else llm_call
     messages = _triage_messages(ticket, context)
@@ -226,19 +237,19 @@ def run_triage_with_retries(
             raw_response = request_llm(messages)
         except LLMConfigurationError as exc:
             _log_triage_attempt(attempt, "llm_config", len(messages), str(exc))
-            return None
+            return TriageOutcome(None, "llm_config")
         except LLMTransportError as exc:
             _log_triage_attempt(
                 attempt, exc.reason_code, len(messages), str(exc)
             )
             if not exc.retryable:
-                return None
+                return TriageOutcome(None, exc.reason_code)
             if attempt < LLM_MAX_ATTEMPTS:
                 time.sleep(
                     LLM_RETRY_BACKOFF_SECONDS * (2 ** (attempt - 1))
                 )
                 continue
-            return None
+            return TriageOutcome(None, exc.reason_code)
         try:
             if raw_response.lstrip().startswith("```"):
                 raise FencedJSONError("Return ONLY raw JSON, without Markdown fences.")
@@ -261,7 +272,7 @@ def run_triage_with_retries(
             error = str(exc)
         else:
             _log_triage_attempt(attempt, "ok", len(messages))
-            return decision
+            return TriageOutcome(decision, "ok")
 
         _log_triage_attempt(attempt, outcome, len(messages), error)
         messages[-1]["content"] = (
@@ -270,7 +281,7 @@ def run_triage_with_retries(
         )
         assert len(messages) == expected_message_count
 
-    return None
+    return TriageOutcome(None, outcome)
 
 VALID_TRANSITIONS: dict[str, list[str]] = {
     "RECEIVED": ["PROCESSING", "CONTEXT_GATHERED", "FAILED"],
