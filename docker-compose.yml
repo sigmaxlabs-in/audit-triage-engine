@@ -23,5 +23,16 @@ services:
       - db
       - redis
 
+  worker:
+    build: .
+    env_file:
+      - .env
+    volumes:
+      - .:/app
+    depends_on:
+      - db
+      - redis
+    command: ["python", "-m", "workers.triage_worker"]
+
 volumes:
   pgdata:

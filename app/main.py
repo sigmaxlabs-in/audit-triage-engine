@@ -16,6 +16,10 @@ redis_client = redis.Redis.from_url(
 )
 
 
+def enqueue_ticket(ticket_id: str):
+    redis_client.lpush("triage_queue", ticket_id)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     try:
@@ -144,6 +148,7 @@ def create_ticket(
             {"service": payload.service_name},
         )
         conn.commit()
+        enqueue_ticket(str(ticket_id))
     except Exception:
         conn.rollback()
         raise
