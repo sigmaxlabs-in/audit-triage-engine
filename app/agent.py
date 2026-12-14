@@ -100,9 +100,7 @@ async def gather_mcp_context(
         "sop_matches": (search_result or {}).get("matches", []),
         "sla": sla_result or {},
         "duplicates": (duplicates_result or {}).get("open_tickets", []),
-        "duplicate_total": (
-            duplicates_result["matching_total"] if duplicates_result is not None else 0
-        ),
+        "duplicate_total": (duplicates_result or {}).get("matching_total"),
         "tool_errors": tool_errors,
     }
 
