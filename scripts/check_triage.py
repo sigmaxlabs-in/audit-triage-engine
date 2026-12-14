@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+"""Offline checks for triage validation, retries, and routing."""
+
+import io
+import json
+import os
+import sys
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+from pydantic import ValidationError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.agent import (
+    LLMConfigurationError,
+    LLMTransportError,
+    TriageDecision,
+    TriageOutcome,
+    call_llm,
+    decide_next_state,
+    run_triage_with_retries,
+)
+
+
+TICKET = {"description": "offline triage test"}
+CONTEXT = {"sop_matches": [{"sop_id": "SOP-101"}]}
+BASE_DECISION = {
+    "category": "test",
+    "severity": "LOW",
+    "cited_sop_ids": ["SOP-101"],
+    "reasoning": "offline test",
+    "recommended_action": "review",
+    "confidence_score": 0.9,
+}
+
+
+def valid_response(confidence_score=0.9, cited_sop_ids=None):
+    payload = dict(BASE_DECISION)
+    payload["confidence_score"] = confidence_score
+    if cited_sop_ids is not None:
+        payload["cited_sop_ids"] = cited_sop_ids
+    return json.dumps(payload)
+
+
+total_groups = 0
+failed_groups = 0
+
+
+def run_group(number, title, checks):
+    global total_groups, failed_groups
+    total_groups += 1
+    group_failed = False
+    print(f"\nGroup {number}: {title}")
+    print("| Check | PASS/FAIL | Details |")
+    print("|---|---|---|")
+
+    for label, check in checks:
+        try:
+            details = check() or ""
+        except Exception as exc:
+            group_failed = True
+            print(f"| {label} | FAIL | {type(exc).__name__}: {exc} |")
+        else:
+            print(f"| {label} | PASS | {details} |")
+    if group_failed:
+        failed_groups += 1
+
+
+def schema_payload(confidence_score):
+    payload = dict(BASE_DECISION)
+    payload["confidence_score"] = confidence_score
+    return json.dumps(payload)
+
+
+def check_schema_rejects(value):
+    try:
+        TriageDecision.model_validate_json(schema_payload(value))
+    except ValidationError:
+        return "rejected"
+    raise AssertionError(f"confidence_score {value!r} was accepted")
+
+
+def check_schema_accepts_one():
+    decision = TriageDecision.model_validate_json(schema_payload(1))
+    assert decision.confidence_score == 1.0
+    return "accepted as 1.0"
+
+
+def abandonment_checks():
+    reasons = []
+
+    def record(name, reason, stub, context=CONTEXT, attempts=None):
+        calls = []
+
+        def counted_stub(messages):
+            calls.append(messages)
+            return stub(messages)
+
+        log = io.StringIO()
+        with patch("app.agent.time.sleep"), redirect_stderr(log):
+            outcome = run_triage_with_retries(
+                TICKET,
+                context,
+                llm_call=counted_stub,
+            )
+        assert isinstance(outcome, TriageOutcome)
+        assert outcome.decision is None
+        assert outcome.reason == reason
+        assert f"outcome={reason}" in log.getvalue()
+        if attempts is not None:
+            assert len(calls) == attempts, (name, len(calls), attempts)
+        reasons.append(outcome.reason)
+        return outcome.reason
+
+    def should_not_run(_messages):
+        raise AssertionError("LLM stub called without evidence")
+
+    def config_error(_messages):
+        raise LLMConfigurationError("missing key")
+
+    def auth_error(_messages):
+        raise LLMTransportError("llm_auth", "unauthorized", retryable=False)
+
+    def timeout(_messages):
+        raise LLMTransportError("llm_timeout", "simulated timeout", retryable=True)
+
+    def invalid_json(_messages):
+        return "not json"
+
+    def check_reasons_are_distinct():
+        assert len(set(reasons)) == 5, f"reasons were not distinct: {reasons}"
+        return "5 unique"
+
+    rows = [
+        ("no_evidence", lambda: record(
+            "no_evidence", "no_evidence", should_not_run, {"sop_matches": []}, 0
+        )),
+        ("llm_config", lambda: record("llm_config", "llm_config", config_error, attempts=1)),
+        ("llm_auth", lambda: record("llm_auth", "llm_auth", auth_error, attempts=1)),
+        ("llm_timeout", lambda: record("llm_timeout", "llm_timeout", timeout, attempts=3)),
+        ("json_decode", lambda: record("json_decode", "json_decode", invalid_json, attempts=3)),
+    ]
+
+    checks = [(name, check) for name, check in rows]
+    checks.append(("five reasons are distinct", check_reasons_are_distinct))
+    return checks
+
+
+def outcome_invariant_checks():
+    decision = TriageDecision.model_validate_json(valid_response())
+
+    def construct(decision_value, reason, should_raise):
+        try:
+            TriageOutcome(decision_value, reason)
+        except ValueError:
+            assert should_raise
+            return "ValueError"
+        assert not should_raise
+        return "accepted"
+
+    return [
+        ("None + ok rejected", lambda: construct(None, "ok", True)),
+        ("None + failure reason accepted", lambda: construct(None, "no_evidence", False)),
+        ("decision + ok accepted", lambda: construct(decision, "ok", False)),
+        ("decision + failure reason rejected", lambda: construct(decision, "no_evidence", True)),
+    ]
+
+
+def check_transport_retry_messages():
+    seen = []
+    calls = 0
+
+    def stub(messages):
+        nonlocal calls
+        calls += 1
+        seen.append(messages[-1]["content"])
+        if calls == 1:
+            raise LLMTransportError("llm_timeout", "simulated timeout", retryable=True)
+        return "not json"
+
+    with patch("app.agent.time.sleep"), redirect_stderr(io.StringIO()):
+        outcome = run_triage_with_retries(TICKET, CONTEXT, llm_call=stub)
+
+    assert outcome.reason == "json_decode"
+    assert calls == 3
+    assert seen[0] == seen[1]
+    assert seen[2].startswith("Your previous response failed with json_decode")
+    return "3 calls; transport retry unchanged; validation retry corrected"
+
+
+def check_no_evidence_short_circuit():
+    calls = []
+
+    def should_not_run(messages):
+        calls.append(messages)
+        raise AssertionError("LLM stub called without evidence")
+
+    with redirect_stderr(io.StringIO()):
+        outcome = run_triage_with_retries(
+            TICKET,
+            {"sop_matches": []},
+            llm_call=should_not_run,
+        )
+    assert outcome.reason == "no_evidence"
+    assert calls == []
+    return "no LLM call"
+
+
+class FakeResponse:
+    def __init__(self, status_code):
+        self.response = httpx.Response(
+            status_code,
+            json={"choices": [{"message": {"content": "response"}}]},
+        )
+        self.status_code = self.response.status_code
+        self.is_error = self.response.is_error
+
+    def json(self):
+        return self.response.json()
+
+    def raise_for_status(self):
+        self.response.raise_for_status()
+
+
+def check_transport_status(status_code, expected_reason, retryable):
+    with patch.dict(os.environ, {"GROQ_API_KEY": "offline-test-key"}):
+        with patch("app.agent.httpx.post", return_value=FakeResponse(status_code)) as post:
+            try:
+                call_llm([])
+            except LLMTransportError as exc:
+                assert exc.reason_code == expected_reason
+                assert exc.retryable is retryable
+            else:
+                raise AssertionError(f"HTTP {status_code} did not raise LLMTransportError")
+            post.assert_called_once()
+    return f"{expected_reason}, retryable={retryable}"
+
+
+def check_transport_timeout():
+    with patch.dict(os.environ, {"GROQ_API_KEY": "offline-test-key"}):
+        with patch(
+            "app.agent.httpx.post",
+            side_effect=httpx.TimeoutException("simulated timeout"),
+        ) as post:
+            try:
+                call_llm([])
+            except LLMTransportError as exc:
+                assert exc.reason_code == "llm_timeout"
+                assert exc.retryable is True
+            else:
+                raise AssertionError("timeout did not raise LLMTransportError")
+            post.assert_called_once()
+    return "llm_timeout, retryable=True"
+
+
+def check_missing_key_is_terminal():
+    with patch.dict(os.environ, {"GROQ_API_KEY": ""}):
+        with patch("app.agent.httpx.post") as post:
+            try:
+                call_llm([])
+            except LLMConfigurationError:
+                post.assert_not_called()
+                return "LLMConfigurationError; HTTP not called"
+            raise AssertionError("missing key did not raise LLMConfigurationError")
+
+
+def check_validation_bucket(response, expected_reason):
+    with redirect_stderr(io.StringIO()):
+        outcome = run_triage_with_retries(
+            TICKET,
+            CONTEXT,
+            llm_call=lambda _messages: response,
+        )
+    assert outcome.reason == expected_reason
+    assert outcome.decision is None
+    return expected_reason
+
+
+def check_fence_retry_recovers():
+    responses = iter([
+        f"```json\n{valid_response()}\n```",
+        valid_response(),
+    ])
+    calls = 0
+
+    def stub(_messages):
+        nonlocal calls
+        calls += 1
+        return next(responses)
+
+    with redirect_stderr(io.StringIO()):
+        outcome = run_triage_with_retries(TICKET, CONTEXT, llm_call=stub)
+    assert outcome.reason == "ok"
+    assert outcome.decision is not None
+    assert calls == 2
+    return "fence rejected; retry accepted valid JSON"
+
+
+def route_case(data, expected):
+    actual = decide_next_state(data)
+    assert actual == expected, f"expected {expected}, got {actual}"
+    return actual
+
+
+def check_success():
+    with redirect_stderr(io.StringIO()):
+        outcome = run_triage_with_retries(
+            TICKET,
+            CONTEXT,
+            llm_call=lambda _messages: valid_response(),
+        )
+    assert outcome.reason == "ok"
+    assert outcome.decision is not None
+    return "reason=ok; decision present"
+
+
+def main():
+    run_group(1, "Strict decision schema", [
+        ("string confidence rejected", lambda: check_schema_rejects("0.9")),
+        ("boolean confidence rejected", lambda: check_schema_rejects(True)),
+        ("integer confidence 1 accepted", check_schema_accepts_one),
+    ])
+    run_group(2, "Five distinct abandonment reasons", abandonment_checks())
+    run_group(3, "TriageOutcome invariant truth table", outcome_invariant_checks())
+    run_group(4, "Message invariant across transport retry", [
+        ("messages preserved; validation correction retained", check_transport_retry_messages),
+    ])
+    run_group(5, "No-evidence short-circuit", [
+        ("stub not called", check_no_evidence_short_circuit),
+    ])
+    run_group(6, "Transport classification", [
+        ("HTTP 429 retryable", lambda: check_transport_status(429, "llm_rate_limited", True)),
+        ("HTTP 500 retryable", lambda: check_transport_status(500, "llm_transient_http", True)),
+        ("HTTP timeout retryable", check_transport_timeout),
+        ("HTTP 401 terminal", lambda: check_transport_status(401, "llm_auth", False)),
+        ("HTTP 403 terminal", lambda: check_transport_status(403, "llm_auth", False)),
+        ("missing key terminal", check_missing_key_is_terminal),
+    ])
+    run_group(7, "Validation failure reason buckets", [
+        ("valid fenced JSON rejected", lambda: check_validation_bucket(
+            f"```json\n{valid_response()}\n```", "fence"
+        )),
+        ("fence retry recovers", check_fence_retry_recovers),
+        ("hallucinated_citation", lambda: check_validation_bucket(
+            valid_response(cited_sop_ids=["SOP-999"]), "hallucinated_citation"
+        )),
+        ("no_citation", lambda: check_validation_bucket(
+            valid_response(cited_sop_ids=[]), "no_citation"
+        )),
+    ])
+
+    base = {"severity": "LOW", "confidence_score": 0.95, "cited_sop_ids": ["SOP-101"]}
+    routing_cases = [
+        ("valid low", base, "AUTO_APPROVED"),
+        ("valid medium boundary", {**base, "severity": "MEDIUM", "confidence_score": 0.80}, "AUTO_APPROVED"),
+        ("high severity", {**base, "severity": "HIGH"}, "PENDING_APPROVAL"),
+        ("critical severity", {**base, "severity": "CRITICAL"}, "PENDING_APPROVAL"),
+        ("unknown severity", {**base, "severity": "UNKNOWN"}, "PENDING_APPROVAL"),
+        ("boolean confidence", {**base, "confidence_score": True}, "PENDING_APPROVAL"),
+        ("string confidence", {**base, "confidence_score": "0.9"}, "PENDING_APPROVAL"),
+        ("low confidence", {**base, "confidence_score": 0.79}, "PENDING_APPROVAL"),
+        ("out-of-range confidence", {**base, "confidence_score": 1.01}, "PENDING_APPROVAL"),
+        ("empty citations", {**base, "cited_sop_ids": []}, "PENDING_APPROVAL"),
+        ("malformed citations", {**base, "cited_sop_ids": ["SOP-101", 3]}, "PENDING_APPROVAL"),
+        ("tool errors", {**base, "tool_errors": {"search": "failed"}}, "PENDING_APPROVAL"),
+    ]
+    run_group(8, "12 routing cases", [
+        (name, lambda data=data, expected=expected: route_case(data, expected))
+        for name, data, expected in routing_cases
+    ])
+    run_group(9, "Successful triage outcome", [
+        ("reason ok and decision present", check_success),
+    ])
+
+    print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")
+    sys.exit(1 if failed_groups else 0)
+
+
+if __name__ == "__main__":
+    main()
