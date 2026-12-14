@@ -89,3 +89,61 @@ def ingest_sops():
         raise
     finally:
         conn.close()
+
+
+def hybrid_search(query: str, top_k: int = 3) -> List[Dict]:
+    q_vec = list(embedder.embed([query]))[0].tolist()
+    sql = """
+        WITH vec_search AS (
+            SELECT chunk_id,
+                   ROW_NUMBER() OVER (ORDER BY embedding <=> %s::vector) AS v_rank
+            FROM sop_chunks
+            ORDER BY embedding <=> %s::vector
+            LIMIT 10
+        ),
+        search_terms AS (
+            SELECT %s::text AS query_text
+        ),
+        kw_search AS (
+            SELECT chunk_id,
+                   ROW_NUMBER() OVER (
+                       ORDER BY
+                           (upper(sop_id) = upper(search_terms.query_text)) DESC,
+                           ts_rank(tsv, plainto_tsquery('english', %s)) DESC
+                   ) AS k_rank
+            FROM sop_chunks
+            CROSS JOIN search_terms
+            WHERE tsv @@ plainto_tsquery('english', %s)
+               OR upper(sop_id) = upper(search_terms.query_text)
+            ORDER BY k_rank
+            LIMIT 10
+        )
+        SELECT sc.chunk_id, sc.sop_id, sc.section, sc.content,
+               COALESCE(1.0 / (60 + v.v_rank), 0)
+                   + COALESCE(1.0 / (60 + k.k_rank), 0) AS rrf_score
+        FROM sop_chunks sc
+        LEFT JOIN vec_search v ON sc.chunk_id = v.chunk_id
+        LEFT JOIN kw_search k ON sc.chunk_id = k.chunk_id
+        ORDER BY rrf_score DESC
+        LIMIT %s
+    """
+
+    conn = get_conn()
+    try:
+        register_vector(conn)
+        with conn.cursor() as cur:
+            cur.execute(sql, (q_vec, q_vec, query, query, query, top_k))
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+
+    return [
+        {
+            "chunk_id": row["chunk_id"],
+            "sop_id": row["sop_id"],
+            "section": row["section"],
+            "content": row["content"],
+            "rrf_score": float(row["rrf_score"]),
+        }
+        for row in rows
+    ]
