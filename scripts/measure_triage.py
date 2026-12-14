@@ -33,9 +33,9 @@ class MeasurementCase:
 class MeasurementRow:
     label: str
     first_outcome: str
-    attempt_count: int
+    attempt_count: int | None
     final_reason: str
-    latency_seconds: float
+    latency_seconds: float | None
     severity: str | None
     confidence_score: float | None
     recommended_action: str | None
@@ -211,6 +211,37 @@ def measure_case(case: MeasurementCase, index: int) -> MeasurementRow:
     )
 
 
+def harness_error_row(case: MeasurementCase, error: Exception) -> MeasurementRow:
+    detail = f"{type(error).__name__}: {error}".replace("\n", " ")[:200]
+    return MeasurementRow(
+        label=case.label,
+        first_outcome="harness_error",
+        attempt_count=None,
+        final_reason=f"harness_error: {detail}",
+        latency_seconds=None,
+        severity=None,
+        confidence_score=None,
+        recommended_action=None,
+        evidence_sop_ids=[],
+        cited_sop_ids=None,
+        citations_subset_evidence=None,
+        attempt_outcomes=[],
+    )
+
+
+def measure_cases(
+    cases: tuple[MeasurementCase, ...] = CASES,
+) -> list[MeasurementRow]:
+    rows = []
+    for index, case in enumerate(cases, start=1):
+        try:
+            row = measure_case(case, index)
+        except Exception as exc:
+            row = harness_error_row(case, exc)
+        rows.append(row)
+    return rows
+
+
 def display_ids(ids: list[str] | None) -> str:
     return json.dumps(ids, ensure_ascii=True) if ids is not None else "-"
 
@@ -239,11 +270,19 @@ def print_results(rows: list[MeasurementRow], measured_at_utc: str) -> None:
     )
     print("|---|---|---:|---|---|---:|---|---:|---|---|---|")
     for row in rows:
+        attempt_count = (
+            str(row.attempt_count) if row.attempt_count is not None else "-"
+        )
+        latency = (
+            f"{row.latency_seconds:.3f}"
+            if row.latency_seconds is not None
+            else "-"
+        )
         print(
-            f"| {row.label} | {row.first_outcome} | {row.attempt_count} | "
-            f"{row.final_reason} | {row.severity or '-'} | "
+            f"| {row.label} | {row.first_outcome} | {attempt_count} | "
+            f"{display_text(row.final_reason)} | {row.severity or '-'} | "
             f"{row.confidence_score if row.confidence_score is not None else '-'} | "
-            f"{display_text(row.recommended_action)} | {row.latency_seconds:.3f} | "
+            f"{display_text(row.recommended_action)} | {latency} | "
             f"{display_ids(row.evidence_sop_ids)} | "
             f"{display_ids(row.cited_sop_ids)} | "
             f"{display_subset(row.citations_subset_evidence)} |"
@@ -256,35 +295,58 @@ def print_results(rows: list[MeasurementRow], measured_at_utc: str) -> None:
         for row in rows
         for reason in row.attempt_outcomes
     )
-    total_attempts = sum(row.attempt_count for row in rows)
-    attempt_distribution = Counter(row.attempt_count for row in rows)
-    distribution_text = ", ".join(
-        f"{count} ticket(s): {attempts} attempt(s)"
-        for attempts, count in sorted(attempt_distribution.items())
+    total_attempts = sum(
+        row.attempt_count for row in rows if row.attempt_count is not None
     )
-    latencies = [row.latency_seconds for row in rows]
+    unknown_attempt_rows = sum(row.attempt_count is None for row in rows)
+    attempt_distribution = Counter(
+        row.attempt_count
+        for row in rows
+        if row.attempt_count is not None
+    )
+    distribution_text = (
+        ", ".join(
+            f"{count} ticket(s): {attempts} attempt(s)"
+            for attempts, count in sorted(attempt_distribution.items())
+        )
+        if attempt_distribution
+        else "no completed cases"
+    )
+    latencies = [
+        row.latency_seconds
+        for row in rows
+        if row.latency_seconds is not None
+    ]
     successful_latencies = [
         row.latency_seconds
         for row in rows
-        if row.final_reason == "ok" and row.severity is not None
+        if row.final_reason == "ok"
+        and row.severity is not None
+        and row.latency_seconds is not None
     ]
 
     print(
         f"\nFirst-attempt pass rate: {first_passes}/{len(rows)} "
         f"({first_passes / len(rows):.0%})"
     )
-    print(f"Fence attempts: {fence_attempts}/{total_attempts} total attempts")
+    print(
+        f"Fence attempts: {fence_attempts}/{total_attempts} known LLM attempts; "
+        f"attempt counts unknown for {unknown_attempt_rows} harness error row(s)"
+    )
     print(
         f"Final success rate: {final_successes}/{len(rows)} "
         f"({final_successes / len(rows):.0%})"
     )
-    print(f"Attempt distribution: {distribution_text}")
-    print(
-        "Context-ready to final outcome latency "
-        f"(n={len(rows)}, linear-interpolated): "
-        f"p50={percentile(latencies, 50):.3f}s, "
-        f"p95={percentile(latencies, 95):.3f}s"
-    )
+    print(f"Attempt distribution (known rows): {distribution_text}")
+    if latencies:
+        print(
+            "Context-ready to final outcome latency "
+            f"(n={len(latencies)}, linear-interpolated): "
+            f"p50={percentile(latencies, 50):.3f}s, "
+            f"p95={percentile(latencies, 95):.3f}s"
+        )
+    else:
+        print("Context-ready to final outcome latency: no completed cases")
     if successful_latencies:
         print(
             "Context-ready to validated-decision latency "
@@ -303,10 +365,7 @@ def print_results(rows: list[MeasurementRow], measured_at_utc: str) -> None:
 
 def main() -> None:
     require_provider_key()
-    rows = [
-        measure_case(case, index)
-        for index, case in enumerate(CASES, start=1)
-    ]
+    rows = measure_cases()
     print_results(rows, datetime.now(timezone.utc).isoformat(timespec="seconds"))
 
 

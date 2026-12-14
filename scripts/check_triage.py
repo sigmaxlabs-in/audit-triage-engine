@@ -5,7 +5,7 @@ import io
 import json
 import os
 import sys
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -23,7 +23,14 @@ from app.agent import (
     decide_next_state,
     run_triage_with_retries,
 )
-from scripts.measure_triage import parse_attempt_log, percentile
+from scripts.measure_triage import (
+    MeasurementCase,
+    MeasurementRow,
+    measure_cases,
+    parse_attempt_log,
+    percentile,
+    print_results,
+)
 
 
 TICKET = {"description": "offline triage test"}
@@ -357,6 +364,52 @@ def check_measurement_percentiles():
     return "linear-interpolated p50=5.5; p95=9.55"
 
 
+def check_measurement_failure_recovery():
+    cases = tuple(
+        MeasurementCase(f"case-{index}", "test", "synthetic input")
+        for index in range(1, 4)
+    )
+    visited = []
+
+    def fake_measure_case(case, index):
+        visited.append(case.label)
+        if index == 2:
+            raise RuntimeError("simulated retrieval failure")
+        return MeasurementRow(
+            label=case.label,
+            first_outcome="ok",
+            attempt_count=1,
+            final_reason="ok",
+            latency_seconds=0.1,
+            severity="LOW",
+            confidence_score=0.9,
+            recommended_action="review",
+            evidence_sop_ids=["SOP-101"],
+            cited_sop_ids=["SOP-101"],
+            citations_subset_evidence=True,
+            attempt_outcomes=["ok"],
+        )
+
+    with patch("scripts.measure_triage.measure_case", side_effect=fake_measure_case):
+        rows = measure_cases(cases)
+
+    assert visited == ["case-1", "case-2", "case-3"]
+    assert [row.label for row in rows] == visited
+    assert rows[1].final_reason.startswith(
+        "harness_error: RuntimeError: simulated retrieval failure"
+    )
+    assert rows[1].attempt_count is None
+    assert rows[1].latency_seconds is None
+
+    report = io.StringIO()
+    with redirect_stdout(report):
+        print_results([rows[1]], measured_at_utc="2026-12-15T00:00:00+00:00")
+    assert "harness_error: RuntimeError: simulated retrieval failure" in report.getvalue()
+    assert "no completed cases" in report.getvalue()
+    assert "attempt counts unknown for 1 harness error row(s)" in report.getvalue()
+    return "failed case is recorded; later case runs; failure-only report renders"
+
+
 def main():
     run_group(1, "Strict decision schema", [
         ("string confidence rejected", lambda: check_schema_rejects("0.9")),
@@ -430,6 +483,7 @@ def main():
     run_group(10, "Live measurement helpers", [
         ("attempt logs parsed in order", check_measurement_attempt_log_parser),
         ("latency percentiles interpolated", check_measurement_percentiles),
+        ("case failures do not abort the run", check_measurement_failure_recovery),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")
