@@ -41,6 +41,21 @@ def init_db():
                 )
                 """
             )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sop_chunks (
+                    chunk_id TEXT PRIMARY KEY,
+                    sop_id TEXT NOT NULL,
+                    section TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    embedding VECTOR(384),
+                    tsv TSVECTOR
+                )
+                """
+            )
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sop_tsv ON sop_chunks USING GIN(tsv)"
+            )
         conn.commit()
     finally:
         conn.close()
