@@ -109,7 +109,7 @@ docker --version && docker compose version && python3 --version
 ```
 
 ### Step B: Get Your Two Free LLM API Keys ($0 Cost)
-1. **Primary Fast LLM (Groq):** Go to `console.groq.com`, sign up for a free account, create an API key, and save it as `GROQ_API_KEY` (we will use `llama-3.3-70b-versatile`).
+1. **Primary Fast LLM (Groq):** Go to `console.groq.com`, sign up for a free account, create an API key, and save it as `GROQ_API_KEY` (we will use `openai/gpt-oss-120b`; verify availability with `GET /openai/v1/models`). When using `response_format=json_object`, include “JSON” in the messages.
 2. **Planned Backup Provider (OpenRouter):** OpenRouter failover is not implemented. Do not treat `OPENROUTER_API_KEY` as an active provider configuration.
 
 ### Step C: Create Your Project Folder & Empty Files

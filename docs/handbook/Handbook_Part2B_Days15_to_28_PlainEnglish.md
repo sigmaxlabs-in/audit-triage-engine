@@ -94,6 +94,7 @@
 3. Keep `call_llm(messages) -> str` as a transport-only function, then write `run_triage_with_retries(ticket: dict, context: dict) -> TriageDecision | None` with an injectable offline stub:
    * Loop `for attempt in range(3):` (1 initial try + 2 self-correction retries).
    * Send the prompt to Groq `llama-3.3-70b-versatile` asking for JSON matching `TriageDecision`.
+   > **Model note (2026):** Groq retired `llama-3.3-70b-versatile`; choose an available model from `GET /openai/v1/models`. The current helper uses `openai/gpt-oss-120b`. With `response_format=json_object`, messages must include “JSON”.
    * On a failure, replace the previous correction note instead of appending another message; assert the message count is unchanged for every attempt.
    * Retry timeouts, HTTP 408/429/5xx, and transport failures within the same three-attempt budget, using short exponential backoff. Stop immediately for missing configuration, HTTP 400/401/403, and other terminal provider errors.
    * Log one reason-coded line per attempt (`ok`, `fence`, `json_decode`, `schema`, `hallucinated_citation`, `no_citation`, `no_evidence`, or an `llm_*` transport/configuration outcome). Reject fenced JSON and spend an attempt; do not silently strip it. A non-trivial fence rate is a prompt-quality signal: fix the prompt, not the bouncer.
@@ -211,7 +212,7 @@
 
 ### 2. 40-Minute Step-by-Step Build (`app/agent.py` & `app/metrics.py`)
 1. Add a `PROVIDER_FAILOVERS = Counter("llm_provider_failovers_total", "Failovers from Groq to OpenRouter")` counter in `app/metrics.py`.
-2. Implement `call_groq(messages)` (using `GROQ_API_KEY` and `llama-3.3-70b-versatile`) and `call_openrouter(messages)` (using `OPENROUTER_API_KEY` and `mistralai/mistral-7b-instruct:free`) via `httpx.post(..., timeout=15.0)`.
+2. Implement `call_groq(messages)` (using `GROQ_API_KEY` and `llama-3.3-70b-versatile`, a historical model; see the model note above) and `call_openrouter(messages)` (using `OPENROUTER_API_KEY` and `mistralai/mistral-7b-instruct:free`) via `httpx.post(..., timeout=15.0)`.
 3. Wrap them inside `call_llm_with_failover(messages)` with exponential backoff (`1s`, `2s`), automatic failover to OpenRouter, and the `SIMULATE_PRIMARY_429` test toggle.
 
 ### 3. 5-Minute Done Check
