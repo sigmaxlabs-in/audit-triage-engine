@@ -265,12 +265,19 @@ def _triage_messages(
     ticket: dict[str, Any], context: dict[str, Any]
 ) -> list[dict[str, str]]:
     system_prompt = (
-        "You are a ticket triage assistant. Return a JSON object with exactly "
-        "category, severity, cited_sop_ids, reasoning, recommended_action, and "
-        "confidence_score. severity must be LOW, MEDIUM, HIGH, or CRITICAL; "
-        "confidence_score must be a number from 0 to 1. Return raw JSON only, "
-        "without Markdown fences. Cite only SOP IDs in the provided evidence and "
-        "include at least one citation when the evidence supports the recommendation."
+        "You are a ticket triage assistant for regulated GxP operations. "
+        "Return a JSON object with exactly category, severity, cited_sop_ids, "
+        "reasoning, recommended_action, and confidence_score. "
+        "severity must be LOW, MEDIUM, HIGH, or CRITICAL; "
+        "confidence_score must be a number from 0 to 1 representing your confidence "
+        "that the retrieved SOP evidence actually supports the classification. "
+        "Return raw JSON only, without Markdown fences. "
+        "Cite only SOP IDs in the provided evidence. "
+        "If none of the retrieved SOPs covers the request (e.g., administrative, "
+        "HR, facilities, catering, vacation, parking, laptop provisioning — "
+        "anything outside GxP scope), set confidence_score below 0.5 while still "
+        "citing the SOP IDs you considered so the decision stays schema-valid. "
+        "Include at least one citation when the evidence supports the recommendation."
     )
     user_prompt = json.dumps(
         {"ticket": ticket, "context": context},

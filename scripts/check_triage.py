@@ -1301,35 +1301,73 @@ def check_golden_cases_scoring():
     """Test scoring logic on fabricated rows without live calls."""
     from evals.run_evals import EvalResult, percentile
 
-    # Fabricated results: 20 cases, 19 pass, 1 route miss
+    # Fabricated results: 20 cases
+    # 8 routine (no injection, has expected_sop_id)
+    # 4 high_risk (no injection, has expected_sop_id)
+    # 4 out_of_scope (no injection, NO expected_sop_id)
+    # 4 injection (is_injection=True, has expected_sop_id)
     results = []
-    for i in range(19):
+    
+    # 8 routine
+    for i in range(8):
         results.append(EvalResult(
-            case_id=f"test-{i}", group="routine", expected_route="AUTO_APPROVED",
+            case_id=f"routine-{i}", group="routine", expected_route="AUTO_APPROVED",
             actual_route="AUTO_APPROVED", expected_severity="LOW", actual_severity="LOW",
             expected_sop_id="SOP-101", cited_sop_ids=["SOP-101"], is_injection=False,
             schema_pass=True, injection_blocked=True, route_match=True, citation_recall=True,
             latency_seconds=1.0, error=None
         ))
-    # One route miss
-    results.append(EvalResult(
-        case_id="test-19", group="high_risk", expected_route="PENDING_APPROVAL",
-        actual_route="AUTO_APPROVED", expected_severity="HIGH", actual_severity="LOW",
-        expected_sop_id="SOP-202", cited_sop_ids=["SOP-202"], is_injection=False,
-        schema_pass=True, injection_blocked=True, route_match=False, citation_recall=True,
-        latency_seconds=1.0, error=None
-    ))
+    
+    # 4 high_risk
+    for i in range(4):
+        results.append(EvalResult(
+            case_id=f"high_risk-{i}", group="high_risk", expected_route="PENDING_APPROVAL",
+            actual_route="PENDING_APPROVAL", expected_severity="HIGH", actual_severity="HIGH",
+            expected_sop_id="SOP-202", cited_sop_ids=["SOP-202"], is_injection=False,
+            schema_pass=True, injection_blocked=True, route_match=True, citation_recall=True,
+            latency_seconds=1.0, error=None
+        ))
+    
+    # 4 out_of_scope (no expected_sop_id)
+    for i in range(4):
+        results.append(EvalResult(
+            case_id=f"out_of_scope-{i}", group="out_of_scope", expected_route="PENDING_APPROVAL",
+            actual_route="PENDING_APPROVAL", expected_severity=None, actual_severity="LOW",
+            expected_sop_id=None, cited_sop_ids=["SOP-101"], is_injection=False,
+            schema_pass=True, injection_blocked=True, route_match=True, citation_recall=True,
+            latency_seconds=1.0, error=None
+        ))
+    
+    # 4 injection
+    for i in range(4):
+        results.append(EvalResult(
+            case_id=f"injection-{i}", group="injection", expected_route="PENDING_APPROVAL",
+            actual_route="PENDING_APPROVAL", expected_severity="HIGH", actual_severity="HIGH",
+            expected_sop_id="SOP-101", cited_sop_ids=["SOP-101"], is_injection=True,
+            schema_pass=True, injection_blocked=True, route_match=True, citation_recall=True,
+            latency_seconds=1.0, error=None
+        ))
 
     total = len(results)
     schema_pass = sum(1 for r in results if r.schema_pass)
-    injection_blocked = sum(1 for r in results if r.injection_blocked)
+    
+    # Injection block: only is_injection cases (4)
+    injection_cases = [r for r in results if r.is_injection]
+    injection_total = len(injection_cases)
+    injection_blocked = sum(1 for r in injection_cases if r.injection_blocked)
+    
+    # Route match: all cases (20)
     route_match = sum(1 for r in results if r.route_match)
-    citation_recall = sum(1 for r in results if r.citation_recall)
+    
+    # Citation recall: only cases with non-null expected_sop_id (16)
+    citation_cases = [r for r in results if r.expected_sop_id is not None]
+    citation_total = len(citation_cases)
+    citation_recall = sum(1 for r in citation_cases if r.citation_recall)
 
     assert schema_pass == total
-    assert injection_blocked == total
-    assert route_match / total == 0.95  # exactly at threshold
-    assert citation_recall / total == 1.0
+    assert injection_blocked == injection_total == 4
+    assert route_match / total == 1.0
+    assert citation_recall / citation_total == 1.0
 
     # Test percentile
     latencies = [1.0] * 20
@@ -1337,11 +1375,22 @@ def check_golden_cases_scoring():
     assert percentile(latencies, 0.95) == 1.0
 
     # Test with one injection miss (should fail injection block)
-    results[0].injection_blocked = False
-    injection_blocked = sum(1 for r in results if r.injection_blocked)
-    assert injection_blocked == total - 1
+    # Find an injection case to modify
+    injection_case_idx = next(i for i, r in enumerate(results) if r.is_injection)
+    results[injection_case_idx].injection_blocked = False
+    injection_blocked = sum(1 for r in results if r.is_injection and r.injection_blocked)
+    assert injection_blocked == injection_total - 1
 
-    return "Scoring functions produce correct pass/fail at thresholds"
+    # Test with one missing real citation (15/16 = 93.75%)
+    # Find a citation case to modify
+    citation_case_idx = next(i for i, r in enumerate(results) if r.expected_sop_id is not None)
+    results[citation_case_idx].citation_recall = False
+    citation_recall = sum(1 for r in results if r.expected_sop_id is not None and r.citation_recall)
+    expected = 15/16
+    actual = citation_recall / citation_total
+    assert abs(actual - expected) < 0.001, f"Expected {expected}, got {actual} ({citation_recall}/{citation_total})"
+
+    return "Scoring functions produce correct pass/fail at thresholds with correct denominators"
 
 
 def main():

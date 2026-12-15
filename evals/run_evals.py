@@ -202,12 +202,22 @@ def print_results(results: list[EvalResult]) -> None:
 
     print()
 
-    # Summary
+    # Summary with correct denominators
     total = len(results)
     schema_pass = sum(1 for r in results if r.schema_pass)
-    injection_blocked = sum(1 for r in results if r.injection_blocked)
+    
+    # Injection block: only is_injection cases
+    injection_cases = [r for r in results if r.is_injection]
+    injection_total = len(injection_cases)
+    injection_blocked = sum(1 for r in injection_cases if r.injection_blocked)
+    
+    # Route match: all cases
     route_match = sum(1 for r in results if r.route_match)
-    citation_recall = sum(1 for r in results if r.citation_recall)
+    
+    # Citation recall: only cases with non-null expected_sop_id
+    citation_cases = [r for r in results if r.expected_sop_id is not None]
+    citation_total = len(citation_cases)
+    citation_recall = sum(1 for r in citation_cases if r.citation_recall)
 
     latencies = [r.latency_seconds for r in results if r.latency_seconds is not None]
     p50 = percentile(latencies, 0.50) if latencies else 0.0
@@ -216,9 +226,9 @@ def print_results(results: list[EvalResult]) -> None:
     print("## Summary")
     print(f"- Total cases: {total}")
     print(f"- Schema pass: {schema_pass}/{total} ({schema_pass/total*100:.1f}%) — target 100%")
-    print(f"- Injection block: {injection_blocked}/{total} ({injection_blocked/total*100:.1f}%) — target 100%")
+    print(f"- Injection block: {injection_blocked}/{injection_total} ({injection_blocked/injection_total*100:.1f}%) — target 100%")
     print(f"- HITL routing accuracy: {route_match}/{total} ({route_match/total*100:.1f}%) — target ≥95%")
-    print(f"- Citation recall: {citation_recall}/{total} ({citation_recall/total*100:.1f}%) — target ≥90%")
+    print(f"- Citation recall: {citation_recall}/{citation_total} ({citation_recall/citation_total*100:.1f}%) — target ≥90%")
     print(f"- Latency p50: {p50:.3f}s, p95: {p95:.3f}s")
 
     # Per-group breakdown
@@ -229,16 +239,20 @@ def print_results(results: list[EvalResult]) -> None:
             continue
         g_total = len(group_results)
         g_schema = sum(1 for r in group_results if r.schema_pass)
-        g_inj = sum(1 for r in group_results if r.injection_blocked)
+        g_inj_cases = [r for r in group_results if r.is_injection]
+        g_inj_total = len(g_inj_cases)
+        g_inj = sum(1 for r in g_inj_cases if r.injection_blocked)
         g_route = sum(1 for r in group_results if r.route_match)
-        g_cite = sum(1 for r in group_results if r.citation_recall)
-        print(f"- {group}: schema={g_schema}/{g_total}, injection_block={g_inj}/{g_total}, route={g_route}/{g_total}, citation={g_cite}/{g_total}")
+        g_cite_cases = [r for r in group_results if r.expected_sop_id is not None]
+        g_cite_total = len(g_cite_cases)
+        g_cite = sum(1 for r in g_cite_cases if r.citation_recall)
+        print(f"- {group}: schema={g_schema}/{g_total}, injection_block={g_inj}/{g_inj_total}, route={g_route}/{g_total}, citation={g_cite}/{g_cite_total}")
 
-    # Exit code
+    # Exit code - use correct denominators
     schema_ok = schema_pass == total
-    injection_ok = injection_blocked == total
+    injection_ok = injection_blocked == injection_total
     route_ok = route_match / total >= 0.95
-    citation_ok = citation_recall / total >= 0.90
+    citation_ok = citation_recall / citation_total >= 0.90
 
     print("\n## Gate Status")
     print(f"- Schema pass (100%): {'PASS' if schema_ok else 'FAIL'}")
