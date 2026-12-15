@@ -77,7 +77,7 @@ The worker now gathers context, runs bounded triage, persists the result, and ro
                                            Planned: POST /v1/tickets/{id}/approve ◄───────┘ (Approver RBAC)
 ```
 
-`llm_rate_limited` outcomes are deferred using `Retry-After` (60 seconds when absent); quota exhaustion routes to approval. Because the queue still uses `BRPOP`, crash-safe at-least-once delivery remains unimplemented.
+`llm_rate_limited` outcomes are deferred using `Retry-After` (60 seconds when absent) and routed to approval after three deferrals; quota exhaustion routes to approval immediately. A startup and 60-second recovery sweep re-enqueues stale `RECEIVED` tickets missing from the main Redis queue, plus stale `PROCESSING`/`CONTEXT_GATHERED` tickets and due retries from Postgres. Because the primary queue still uses `BRPOP`, this is recovery rather than crash-safe at-least-once delivery.
 
 ---
 

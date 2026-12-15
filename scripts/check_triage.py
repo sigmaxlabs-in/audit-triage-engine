@@ -617,6 +617,7 @@ def check_worker_defers_rate_limited_ticket():
         "service_name": "quality",
         "description": "Routine calibration scheduling request.",
         "status": "CONTEXT_GATHERED",
+        "triage_result": {"rate_limit_deferrals": 0},
     }
     context = {"tool_errors": {}}
     outcome = TriageOutcome(None, "llm_rate_limited", retry_after_seconds=12.5)
@@ -643,11 +644,97 @@ def check_worker_defers_rate_limited_ticket():
         triage_worker.process_ticket(ticket_id)
 
     persist.assert_called_once_with(ticket_id, triage_data, 12.5)
+    assert triage_data["rate_limit_deferrals"] == 1
     redis_client.zadd.assert_called_once_with(
         "triage_delayed_queue",
         {str(ticket_id): 1012.5},
     )
     return "rate-limited ticket is persisted and deferred using Retry-After"
+
+
+def check_worker_preserves_persisted_deferral_if_redis_fails():
+    ticket_id = uuid.uuid4()
+    ticket = {
+        "id": ticket_id,
+        "service_name": "quality",
+        "description": "Routine calibration scheduling request.",
+        "status": "CONTEXT_GATHERED",
+        "triage_result": {"rate_limit_deferrals": 0},
+    }
+    outcome = TriageOutcome(None, "llm_rate_limited", retry_after_seconds=12.5)
+    triage_data = {"triage_reason": "llm_rate_limited"}
+    routing = RoutingOutcome("PENDING_APPROVAL", "triage_failure:llm_rate_limited")
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value.fetchone.return_value = ticket
+    redis_client = MagicMock()
+    redis_client.zadd.side_effect = RuntimeError("Redis unavailable")
+
+    with (
+        patch("workers.triage_worker.get_conn", return_value=conn),
+        patch(
+            "workers.triage_worker.gather_mcp_context",
+            new=AsyncMock(return_value={"tool_errors": {}}),
+        ),
+        patch(
+            "workers.triage_worker.triage_and_route",
+            return_value=(outcome, triage_data, routing),
+        ),
+        patch("workers.triage_worker._persist_deferred_result") as persist,
+        patch("workers.triage_worker._mark_failed") as mark_failed,
+        patch("workers.triage_worker.r", redis_client),
+        patch("workers.triage_worker.time.time", return_value=1000.0),
+    ):
+        try:
+            triage_worker.process_ticket(ticket_id)
+        except RuntimeError as exc:
+            assert str(exc) == "Redis unavailable"
+        else:
+            raise AssertionError("Redis scheduling failure should be surfaced")
+
+    persist.assert_called_once()
+    mark_failed.assert_not_called()
+    return "persisted retry remains recoverable if Redis scheduling fails"
+
+
+def check_worker_caps_rate_limit_deferrals():
+    ticket_id = uuid.uuid4()
+    ticket = {
+        "id": ticket_id,
+        "service_name": "quality",
+        "description": "Routine calibration scheduling request.",
+        "status": "CONTEXT_GATHERED",
+        "triage_result": {"rate_limit_deferrals": 3},
+    }
+    outcome = TriageOutcome(None, "llm_rate_limited", retry_after_seconds=12.5)
+    triage_data = {"triage_reason": "llm_rate_limited"}
+    routing = RoutingOutcome("PENDING_APPROVAL", "triage_failure:llm_rate_limited")
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value.fetchone.return_value = ticket
+    redis_client = MagicMock()
+
+    with (
+        patch("workers.triage_worker.get_conn", return_value=conn),
+        patch(
+            "workers.triage_worker.gather_mcp_context",
+            new=AsyncMock(return_value={"tool_errors": {}}),
+        ),
+        patch(
+            "workers.triage_worker.triage_and_route",
+            return_value=(outcome, triage_data, routing),
+        ),
+        patch("workers.triage_worker._persist_routed_result") as persist,
+        patch("workers.triage_worker._persist_deferred_result") as defer,
+        patch("workers.triage_worker.r", redis_client),
+    ):
+        triage_worker.process_ticket(ticket_id)
+
+    assert persist.call_args.args[2] == "PENDING_APPROVAL"
+    assert persist.call_args.args[3] == "provider_rate_limited_exhausted"
+    assert persist.call_args.args[4] == "provider_rate_limited_exhausted"
+    assert triage_data["rate_limit_deferrals"] == 3
+    defer.assert_not_called()
+    redis_client.zadd.assert_not_called()
+    return "the fourth rate-limit response is held after three deferrals"
 
 
 def check_worker_routes_quota_exhaustion_to_approval():
@@ -686,6 +773,107 @@ def check_worker_routes_quota_exhaustion_to_approval():
     assert persist.call_args.args[2] == "PENDING_APPROVAL"
     redis_client.zadd.assert_not_called()
     return "quota exhaustion routes to approval rather than deferred retry"
+
+
+def check_worker_recovers_stale_tickets():
+    now = datetime.now(timezone.utc)
+    ticket_ids = [uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4()]
+    recent_processing_id = uuid.uuid4()
+    future_retry_id = uuid.uuid4()
+    queued_received_id = uuid.uuid4()
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value.fetchall.return_value = [
+        {
+            "id": ticket_ids[0],
+            "status": "PROCESSING",
+            "triage_result": None,
+            "last_activity": now - timedelta(minutes=10),
+        },
+        {
+            "id": ticket_ids[1],
+            "status": "CONTEXT_GATHERED",
+            "triage_result": {"triage_reason": "no_citation"},
+            "last_activity": now - timedelta(minutes=10),
+        },
+        {
+            "id": ticket_ids[2],
+            "status": "CONTEXT_GATHERED",
+            "triage_result": {
+                "triage_reason": "llm_rate_limited",
+                "retry_at_epoch": now.timestamp() - 1,
+            },
+            "last_activity": now - timedelta(minutes=1),
+        },
+        {
+            "id": ticket_ids[3],
+            "status": "RECEIVED",
+            "triage_result": None,
+            "last_activity": now - timedelta(minutes=10),
+        },
+        {
+            "id": queued_received_id,
+            "status": "RECEIVED",
+            "triage_result": None,
+            "last_activity": now - timedelta(minutes=10),
+        },
+        {
+            "id": future_retry_id,
+            "status": "CONTEXT_GATHERED",
+            "triage_result": {
+                "triage_reason": "llm_rate_limited",
+                "retry_at_epoch": now.timestamp() + 60,
+            },
+            "last_activity": now - timedelta(minutes=10),
+        },
+        {
+            "id": recent_processing_id,
+            "status": "PROCESSING",
+            "triage_result": None,
+            "last_activity": now - timedelta(minutes=1),
+        },
+    ]
+    redis_client = MagicMock()
+    redis_client.lpos.side_effect = [None, b"already-in-queue"]
+
+    with patch("workers.triage_worker.get_conn", return_value=conn):
+        recovered = triage_worker.recover_stale_tickets(redis_client, now=now)
+
+    assert recovered == 4
+    assert redis_client.lpush.call_args_list == [
+        call("triage_queue", str(ticket_id)) for ticket_id in ticket_ids
+    ]
+    query = (
+        conn.cursor.return_value.__enter__.return_value.execute.call_args.args
+    )[0]
+    assert "'PROCESSING'" in query
+    assert "'CONTEXT_GATHERED'" in query
+    assert "'RECEIVED'" in query
+    assert "ORDER BY seq DESC" in query
+    redis_client.zrem.assert_has_calls([
+        call("triage_delayed_queue", str(ticket_id)) for ticket_id in ticket_ids
+    ])
+    return "recovery sweep re-enqueues stale work and only due deferred tickets"
+
+
+def check_worker_runs_recovery_on_startup_and_periodically():
+    redis_client = MagicMock()
+    redis_client.brpop.side_effect = [None, KeyboardInterrupt]
+    with (
+        patch("workers.triage_worker.r", redis_client),
+        patch("workers.triage_worker.recover_stale_tickets", return_value=0) as recover,
+        patch("workers.triage_worker.promote_due_tickets", return_value=0),
+        patch("workers.triage_worker.time.time", side_effect=[1000.0, 1061.0]),
+    ):
+        try:
+            triage_worker.run_worker()
+        except KeyboardInterrupt:
+            pass
+
+    assert recover.call_args_list == [
+        call(redis_client),
+        call(redis_client),
+    ]
+    return "worker sweeps on startup and again after the recovery interval"
 
 
 def check_success():
@@ -922,7 +1110,11 @@ def main():
     run_group(12, "Day 18 worker routing seam", [
         ("worker passes original description", check_worker_routes_with_original_ticket_description),
         ("rate limits defer using Retry-After", check_worker_defers_rate_limited_ticket),
+        ("persisted deferral survives Redis failure", check_worker_preserves_persisted_deferral_if_redis_fails),
+        ("rate-limit deferrals are capped", check_worker_caps_rate_limit_deferrals),
         ("quota exhaustion routes to approval", check_worker_routes_quota_exhaustion_to_approval),
+        ("startup recovery sweep re-enqueues stale tickets", check_worker_recovers_stale_tickets),
+        ("recovery sweep runs at startup and periodically", check_worker_runs_recovery_on_startup_and_periodically),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")

@@ -155,10 +155,11 @@
    * Call `gather_mcp_context(ticket_id, service_name, description)` (Day 13) and transition new work through `PROCESSING` to `CONTEXT_GATHERED`.
    * Call `run_triage_with_retries(ticket, context)` (Day 16), save the result in `tickets.triage_result`, and pass both the result and `ticket["description"]` to `decide_next_state`.
    * Persist the routing reason in the audit event. Use the legal hops `CONTEXT_GATHERED -> TRIAGED -> AUTO_APPROVED/PENDING_APPROVAL`; a missing decision fails closed to approval.
-   * Defer `llm_rate_limited` results using `Retry-After` in a Redis sorted set (60 seconds if the header is absent); quota exhaustion routes to approval rather than retrying indefinitely.
+   * Defer `llm_rate_limited` results using `Retry-After` in a Redis sorted set (60 seconds if the header is absent); after three deferrals, route with `provider_rate_limited_exhausted`. Quota exhaustion routes to approval rather than retrying.
+   * Run a startup and 60-second recovery sweep: re-enqueue `RECEIVED` tickets missing from the main Redis queue and `PROCESSING`/`CONTEXT_GATHERED` tickets stuck for five minutes; re-enqueue persisted rate-limit retries only after their due time.
 2. Catch a ticket-level exception, log it, and transition the ticket to `FAILED` when its current state permits; keep the worker loop alive for later tickets.
 
-**Implementation status:** The worker now runs this flow and the offline checker verifies that routing uses the original ticket description. The queue still uses `BRPOP`, so crash-safe at-least-once delivery remains a later task.
+**Implementation status:** The worker runs this flow; offline checks cover original-description routing, the three-deferral cap, and stale-ticket recovery. The recovery sweep repairs lost Redis queue state, but `BRPOP` remains at-most-once between sweeps; a reliable processing-list/acknowledgement queue remains a later task.
 
 ### 3. 5-Minute Done Check
 * Rebuild and restart (`docker compose up -d --build`), submit 3 diverse tickets via `http://localhost:8000/docs` (1 routine low-risk request, 1 high-severity cold-chain excursion, 1 vague request), and call `GET /v1/tickets/{id}` on each to verify their complete `audit_events` history.

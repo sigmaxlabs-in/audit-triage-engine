@@ -65,7 +65,7 @@ The worker now gathers MCP context, runs bounded triage, persists the result, an
                                        `EXECUTED`
 ```
 
-`llm_rate_limited` outcomes are deferred using `Retry-After` (60 seconds when absent); quota exhaustion is routed to approval. The queue still uses `BRPOP`, so crash-safe at-least-once delivery remains unimplemented.
+`llm_rate_limited` outcomes are deferred using `Retry-After` (60 seconds when absent), with approval after three deferrals; quota exhaustion is routed to approval immediately. A startup and 60-second recovery sweep re-enqueues stale `RECEIVED` tickets missing from the main Redis queue, plus stale `PROCESSING`/`CONTEXT_GATHERED` tickets and due retries from Postgres. The primary queue still uses `BRPOP`, so this is recovery rather than crash-safe at-least-once delivery.
 
 ---
 

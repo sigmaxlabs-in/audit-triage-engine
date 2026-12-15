@@ -1,10 +1,13 @@
 import asyncio
 import json
+import math
 import os
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import psycopg
 import redis
 from redis.retry import Retry
 from redis.backoff import ExponentialBackoff
@@ -23,6 +26,9 @@ from app.db import get_conn, log_audit_event
 TRIAGE_QUEUE_KEY = "triage_queue"
 DELAYED_QUEUE_KEY = "triage_delayed_queue"
 RATE_LIMIT_FALLBACK_SECONDS = 60.0
+MAX_RATE_LIMIT_DEFERRALS = 3
+RECOVERY_STALE_AFTER_SECONDS = 300
+RECOVERY_SWEEP_INTERVAL_SECONDS = 60
 MAX_DUE_TICKETS_PER_PASS = 100
 
 PROMOTE_DUE_TICKETS_SCRIPT = """
@@ -111,6 +117,7 @@ def _persist_deferred_result(
             {
                 "triage_reason": "llm_rate_limited",
                 "deferred_seconds": delay_seconds,
+                "rate_limit_deferrals": triage_data["rate_limit_deferrals"],
             },
         )
         conn.commit()
@@ -197,15 +204,111 @@ def promote_due_tickets(
     )
 
 
+def _rate_limit_deferral_count(triage_result: Any) -> int:
+    if triage_result is None:
+        return 0
+    if not isinstance(triage_result, dict):
+        return MAX_RATE_LIMIT_DEFERRALS
+    count = triage_result.get("rate_limit_deferrals", 0)
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        return MAX_RATE_LIMIT_DEFERRALS
+    return count
+
+
+def recover_stale_tickets(
+    redis_client: redis.Redis, now: datetime | None = None
+) -> int:
+    current_time = now or datetime.now(timezone.utc)
+    if current_time.tzinfo is None:
+        current_time = current_time.replace(tzinfo=timezone.utc)
+    stale_before = current_time - timedelta(
+        seconds=RECOVERY_STALE_AFTER_SECONDS
+    )
+
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT tickets.id,
+                       tickets.status,
+                       tickets.triage_result,
+                       COALESCE(last_event.created_at, tickets.created_at)
+                           AS last_activity
+                FROM tickets
+                LEFT JOIN LATERAL (
+                    SELECT created_at
+                    FROM audit_events
+                    WHERE ticket_id = tickets.id
+                    ORDER BY seq DESC
+                    LIMIT 1
+                ) AS last_event ON TRUE
+                WHERE tickets.status IN (
+                    'RECEIVED', 'PROCESSING', 'CONTEXT_GATHERED'
+                )
+                """
+            )
+            tickets = cur.fetchall()
+    finally:
+        conn.close()
+
+    recovered = 0
+    for ticket in tickets:
+        last_activity = ticket["last_activity"]
+        if last_activity is None:
+            continue
+        if last_activity.tzinfo is None:
+            last_activity = last_activity.replace(tzinfo=timezone.utc)
+
+        triage_result = ticket["triage_result"]
+        if (
+            ticket["status"] == "CONTEXT_GATHERED"
+            and isinstance(triage_result, dict)
+            and triage_result.get("triage_reason") == "llm_rate_limited"
+        ):
+            retry_at_epoch = triage_result.get("retry_at_epoch")
+            if (
+                isinstance(retry_at_epoch, bool)
+                or not isinstance(retry_at_epoch, (int, float))
+                or not math.isfinite(retry_at_epoch)
+            ):
+                retry_after = triage_result.get("retry_after_seconds")
+                if (
+                    isinstance(retry_after, bool)
+                    or not isinstance(retry_after, (int, float))
+                    or not math.isfinite(retry_after)
+                    or retry_after < 0
+                ):
+                    retry_after = RATE_LIMIT_FALLBACK_SECONDS
+                retry_at_epoch = last_activity.timestamp() + retry_after
+            if retry_at_epoch > current_time.timestamp():
+                continue
+        elif last_activity > stale_before:
+            continue
+
+        ticket_id = str(ticket["id"])
+        if (
+            ticket["status"] == "RECEIVED"
+            and redis_client.lpos(TRIAGE_QUEUE_KEY, ticket_id) is not None
+        ):
+            continue
+        redis_client.zrem(DELAYED_QUEUE_KEY, ticket_id)
+        redis_client.lpush(TRIAGE_QUEUE_KEY, ticket_id)
+        recovered += 1
+
+    return recovered
+
+
 def process_ticket(ticket_id: uuid.UUID) -> None:
     current_state: str | None = None
+    deferred_result_persisted = False
     try:
         conn = get_conn()
         try:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT id, service_name, description, status
+                    SELECT id, service_name, description, status, triage_result
                     FROM tickets
                     WHERE id = %s
                     """,
@@ -258,16 +361,47 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
 
         outcome, triage_data, routing = triage_and_route(ticket, context)
         if outcome.reason == "llm_rate_limited":
+            deferral_count = _rate_limit_deferral_count(
+                ticket["triage_result"]
+            )
+            if deferral_count >= MAX_RATE_LIMIT_DEFERRALS:
+                triage_data["triage_reason"] = (
+                    "provider_rate_limited_exhausted"
+                )
+                triage_data["rate_limit_deferrals"] = deferral_count
+                triage_data["routing_state"] = "PENDING_APPROVAL"
+                triage_data["routing_reason"] = (
+                    "provider_rate_limited_exhausted"
+                )
+                _persist_routed_result(
+                    ticket_id,
+                    triage_data,
+                    "PENDING_APPROVAL",
+                    "provider_rate_limited_exhausted",
+                    "provider_rate_limited_exhausted",
+                )
+                current_state = "PENDING_APPROVAL"
+                print(
+                    f"Ticket {ticket_id} routed to PENDING_APPROVAL: "
+                    "provider_rate_limited_exhausted",
+                    flush=True,
+                )
+                return
+
             delay_seconds = (
                 outcome.retry_after_seconds
                 if outcome.retry_after_seconds is not None
                 else RATE_LIMIT_FALLBACK_SECONDS
             )
+            retry_at_epoch = time.time() + delay_seconds
+            triage_data["rate_limit_deferrals"] = deferral_count + 1
+            triage_data["retry_at_epoch"] = retry_at_epoch
             triage_data["retry_after_seconds"] = delay_seconds
             _persist_deferred_result(ticket_id, triage_data, delay_seconds)
+            deferred_result_persisted = True
             r.zadd(
                 DELAYED_QUEUE_KEY,
-                {str(ticket_id): time.time() + delay_seconds},
+                {str(ticket_id): retry_at_epoch},
             )
             print(
                 f"Deferred ticket {ticket_id} for {delay_seconds:.2f}s "
@@ -291,7 +425,14 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
             flush=True,
         )
     except Exception as exc:
-        if current_state is not None:
+        if deferred_result_persisted:
+            print(
+                f"Ticket {ticket_id} remains recoverable in "
+                f"{current_state} after deferred scheduling failed: "
+                f"{type(exc).__name__}: {exc}",
+                flush=True,
+            )
+        elif current_state is not None:
             try:
                 _mark_failed(ticket_id, current_state, exc)
             except Exception as mark_failed_error:
@@ -306,13 +447,31 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
 def run_worker():
     """Consume tickets continuously and replace global r after Redis ConnectionError."""
     global r
+    last_recovery_sweep = 0.0
     while True:
         try:
+            now = time.time()
+            if now - last_recovery_sweep >= RECOVERY_SWEEP_INTERVAL_SECONDS:
+                recovered = recover_stale_tickets(r)
+                last_recovery_sweep = now
+                if recovered:
+                    print(
+                        f"Recovery sweep re-enqueued {recovered} stale ticket(s)",
+                        flush=True,
+                    )
             promote_due_tickets(r)
             item = r.brpop(TRIAGE_QUEUE_KEY, timeout=5)
         except redis.exceptions.ConnectionError:
             # Connection dropped — rebuild client and continue
             r = make_redis_client()
+            continue
+        except psycopg.OperationalError as exc:
+            print(
+                f"Recovery sweep could not reach Postgres; retrying: "
+                f"{type(exc).__name__}: {exc}",
+                flush=True,
+            )
+            time.sleep(5)
             continue
 
         if item is None:
