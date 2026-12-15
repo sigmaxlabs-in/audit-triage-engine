@@ -50,13 +50,13 @@
    * Compare-and-swap with `UPDATE tickets SET status = %s WHERE id = %s AND status = %s RETURNING id`; fail if no row is returned.
    * Call `log_audit_event(conn, ticket_id, current_state, next_state, actor, details)` so every move is permanently recorded.
    * Leave commit and rollback to the caller so the status and audit row share one transaction.
-3. Write `decide_next_state(triage_data: dict) -> str` implementing your deterministic risk rules:
+3. `decide_next_state(triage_data: dict, ticket_text: str) -> RoutingOutcome` applies deterministic routing rules to both validated model output and the original ticket description:
    * Return `"PENDING_APPROVAL"` for HIGH/CRITICAL or unknown severity, confidence below 0.80 or malformed/missing confidence, empty/malformed citations, or non-empty `tool_errors`.
-   * Otherwise return `"AUTO_APPROVED"`. Day 17 adds the prompt-injection check before this return.
+   * Injection patterns and temperature excursions add hold reasons; otherwise eligible LOW/MEDIUM results return `"AUTO_APPROVED"`. The gate returns its reason alongside the state.
 
 ### 3. 5-Minute Done Check
 * Run a quick one-liner test in your terminal:
-  `docker compose exec api python -c "from app.agent import decide_next_state; print(decide_next_state({'severity':'HIGH','confidence_score':0.95,'cited_sop_ids':['SOP-101']}))"`
+  `docker compose exec api python -c "from app.agent import decide_next_state; print(decide_next_state({'severity':'HIGH','confidence_score':0.95,'cited_sop_ids':['SOP-101']}, 'Critical outage').state)"`
 * Confirm it prints `PENDING_APPROVAL`, and verify an illegal jump like `RECEIVED -> EXECUTED` raises `ValueError`.
 
 ---
@@ -151,11 +151,14 @@
 
 ### 2. 40-Minute Step-by-Step Build (`workers/triage_worker.py`)
 1. Open `workers/triage_worker.py` and wire the complete loop after `BRPOP` pops a `ticket_id`:
-   * Fetch the ticket row from Postgres (`status` must be `RECEIVED`).
-   * Call `gather_mcp_context(ticket)` (Day 13) and transition state to `CONTEXT_GATHERED`.
-   * Call `run_triage_with_retries(ticket, context)` (Day 16) and save the resulting JSON into `tickets.triage_result`, transitioning state to `TRIAGED`.
-   * Call `decide_next_state(triage_data)` (Day 15) and transition state to either `AUTO_APPROVED` or `PENDING_APPROVAL`. For `AUTO_APPROVED`, use two legal hops: `CONTEXT_GATHERED -> TRIAGED -> AUTO_APPROVED`; do not jump directly because that edge is intentionally disallowed.
-2. Wrap the worker loop in a top-level `try ... except Exception as e:` block so one bad ticket logs an error and transitions to `FAILED` instead of crashing the entire worker container.
+   * Fetch the ticket row from Postgres; a new ticket starts at `RECEIVED`, while a deferred rate-limited ticket resumes from `CONTEXT_GATHERED`.
+   * Call `gather_mcp_context(ticket_id, service_name, description)` (Day 13) and transition new work through `PROCESSING` to `CONTEXT_GATHERED`.
+   * Call `run_triage_with_retries(ticket, context)` (Day 16), save the result in `tickets.triage_result`, and pass both the result and `ticket["description"]` to `decide_next_state`.
+   * Persist the routing reason in the audit event. Use the legal hops `CONTEXT_GATHERED -> TRIAGED -> AUTO_APPROVED/PENDING_APPROVAL`; a missing decision fails closed to approval.
+   * Defer `llm_rate_limited` results using `Retry-After` in a Redis sorted set (60 seconds if the header is absent); quota exhaustion routes to approval rather than retrying indefinitely.
+2. Catch a ticket-level exception, log it, and transition the ticket to `FAILED` when its current state permits; keep the worker loop alive for later tickets.
+
+**Implementation status:** The worker now runs this flow and the offline checker verifies that routing uses the original ticket description. The queue still uses `BRPOP`, so crash-safe at-least-once delivery remains a later task.
 
 ### 3. 5-Minute Done Check
 * Rebuild and restart (`docker compose up -d --build`), submit 3 diverse tickets via `http://localhost:8000/docs` (1 routine low-risk request, 1 high-severity cold-chain excursion, 1 vague request), and call `GET /v1/tickets/{id}` on each to verify their complete `audit_events` history.

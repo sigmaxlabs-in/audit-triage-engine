@@ -52,7 +52,7 @@ This prototype is designed to run locally via Docker Compose; live LLM provider 
 
 ## 2. End-to-End Architecture
 
-This is the target architecture. The current worker only transitions queued tickets to `PROCESSING`; triage, approval, metrics, and provider failover are not wired into the worker.
+The worker now gathers context, runs bounded triage, persists the result, and routes through the deterministic gate with a reason in the audit history. Approval endpoints, metrics, and provider failover remain unimplemented.
 
 ```text
 [Client / curl / Swagger UI]
@@ -68,14 +68,16 @@ This is the target architecture. The current worker only transitions queued tick
                                 │      1. search_sop_policy (pgvector + tsvector RRF)
                                 │      2. get_service_sla_stats (Postgres SQL)
                                 │      3. check_duplicate_tickets (Postgres SQL)
-                                ├──► Calls Groq triage helper (not worker-wired); OpenRouter fallback planned
-                                ├──► Validates JSON via [Pydantic V2 helper; not worker-wired]
+                                ├──► Calls configured Groq triage helper with bounded retries
+                                ├──► Validates JSON and citations with Pydantic V2
                                 └──► Deterministic State Machine:
-                                       ├── LOW/MEDIUM + conf >= 0.80 ──► AUTO_APPROVED
-                                       └── HIGH/CRITICAL or conf < 0.80 ──► PENDING_APPROVAL
+                                       ├── eligible LOW/MEDIUM + conf >= 0.80 ──► AUTO_APPROVED
+                                       └── HIGH/CRITICAL, invalid evidence, injection or temperature excursion ──► PENDING_APPROVAL
                                                                                  │
                                            Planned: POST /v1/tickets/{id}/approve ◄───────┘ (Approver RBAC)
 ```
+
+`llm_rate_limited` outcomes are deferred using `Retry-After` (60 seconds when absent); quota exhaustion routes to approval. Because the queue still uses `BRPOP`, crash-safe at-least-once delivery remains unimplemented.
 
 ---
 
@@ -150,22 +152,22 @@ Keep these three stories ready—pick the one that matches the interviewer sitti
 * **Focus:** Risk thresholds, user trust, human-in-the-loop requirements, and planned evaluation gates.
 * **Situation:** *"From my GxP delivery work at Deloitte and client automations at SigmaX Labs, I saw that enterprise operations leaders block AI rollouts whenever a single hallucinated policy citation or unauthorized auto-approval creates compliance risk."*
 * **Task:** *"I set out to design an agentic triage product with a goal of human oversight for high-risk or ambiguous cases."*
-* **Action:** *"I defined requirements for retrieved SOP citations, Pydantic validation, deterministic routing, and a 20-case blocking evaluation gate. The prototype has a validation helper and state-transition logic; injection blocking, approval endpoints, and the evaluation suite are not implemented yet."*
-* **Result:** *"The release criteria include 100% schema and injection-block targets. Neither has been measured; the triage evaluation gate is not yet implemented, and the context-ready-to-decision p95 target is under 8 seconds."*
+* **Action:** *"I implemented retrieved-SOP citation checks, Pydantic validation, and a deterministic text gate that routes detected injection and temperature excursions to human review. The gate has measured residual bypasses and a benign false positive; approval endpoints and the 20-case evaluation suite are not implemented yet."*
+* **Result:** *"The release criteria include 100% schema and injection-block targets. Those targets have not been measured; the triage evaluation gate is not yet implemented, and the context-ready-to-decision p95 target is under 8 seconds."*
 
 ### Story B: For Forward Deployed AI Engineer / AI Solutions Consultant Interviews
 * **Focus:** Hybrid retrieval (`pgvector` + `tsvector` RRF), scoped MCP tools, and Pydantic validation.
 * **Situation:** *"Enterprise clients almost always have two retrieval challenges at once: exact alphanumeric policy codes like `SOP-202` alongside unstructured incident descriptions, plus internal databases you cannot safely expose to an unrestricted LLM."*
-* **Task:** *"I built a prototype for hybrid SOP retrieval and scoped database context; worker-integrated triage and audited decisions remain planned."*
-* **Action:** *"I implemented PostgreSQL hybrid retrieval using `pgvector`, `tsvector`, and Reciprocal Rank Fusion, plus three narrow read-only tools through the MCP SDK. A Pydantic helper validates model output and citations with bounded retries, but it is not wired into the worker."*
+* **Task:** *"I built a prototype for hybrid SOP retrieval and scoped database context, then wired those components into a ticket worker with audited routing."*
+* **Action:** *"I implemented PostgreSQL hybrid retrieval using `pgvector`, `tsvector`, and Reciprocal Rank Fusion, plus three narrow read-only tools through the MCP SDK. The worker gathers that context, validates model output and citations with bounded retries, passes the original description to deterministic routing, and persists the result and reason."*
 * **Result:** *"The current retrieval benchmark returned the expected SOP in the top three for 10 of 10 queries. LLM citation recall and triage-output quality have not been measured."*
 
 ### Story C: For Applied AI / AIOps / Platform Interviews
 * **Focus:** Redis queues, idempotency keys, state transitions, and planned observability and provider failover.
 * **Situation:** *"Synchronous AI endpoints break under real operational bursts—multi-second LLM calls cause HTTP timeouts, network retries create duplicate tickets, and free-tier rate limits (`HTTP 429`) drop alerts."*
 * **Task:** *"I separated ticket intake from background processing using FastAPI, PostgreSQL, and Redis."*
-* **Action:** *"The API uses `Idempotency-Key` with a PostgreSQL uniqueness constraint and queues tickets with Redis `LPUSH`. The current worker uses `BRPOP` and advances tickets to `PROCESSING`; it does not yet run inference. Prometheus instrumentation and Groq-to-OpenRouter failover are planned."*
-* **Result:** *"The API and queue path are implemented, but ingestion latency, duplicate-processing rates, and rate-limit recovery have not been benchmarked."*
+* **Action:** *"The API uses `Idempotency-Key` with a PostgreSQL uniqueness constraint and queues tickets with Redis `LPUSH`. The worker uses `BRPOP`, runs context retrieval and triage, and defers provider rate limits using `Retry-After`; Prometheus instrumentation and Groq-to-OpenRouter failover are planned."*
+* **Result:** *"The API and triage path are implemented, but ingestion latency, duplicate-processing rates, and rate-limit recovery have not been benchmarked. Crash-safe at-least-once queue delivery remains planned."*
 
 ---
 

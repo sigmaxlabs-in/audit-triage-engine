@@ -32,7 +32,7 @@ Before writing a single line of code, read this table once. Every "scary" engine
 
 ## 2. How a Ticket Moves Through Your System (Target Blueprint)
 
-The worker currently transitions queued tickets to `PROCESSING`; triage, approval, metrics, and provider failover are not wired into the worker.
+The worker now gathers MCP context, runs bounded triage, persists the result, and routes through the deterministic gate with an audited reason. Approval endpoints, metrics, and provider failover are not implemented.
 
 ```text
 [1. User / Swagger UI]
@@ -51,19 +51,21 @@ The worker currently transitions queued tickets to `PROCESSING`; triage, approva
        │      • Tool 2: `get_service_sla_stats` (Checks recent failures for that service)
        │      • Tool 3: `check_duplicate_tickets` (Checks if same issue is already open)
        │
-       ├──► Calls Groq triage helper (not worker-wired); OpenRouter fallback planned
+       ├──► Calls configured Groq triage helper with bounded retries
        ├──► Pydantic V2 Inspector checks JSON + verifies cited SOP ID actually exists
        │      (If invalid, sends exact error back to LLM to self-correct — max 2 retries)
        │
        └──► Traffic Cop Rules (Deterministic State Machine):
-              ├── LOW/MEDIUM risk + confidence >= 0.80 ──► `AUTO_APPROVED`
-              └── HIGH/CRITICAL or confidence < 0.80 or Injection ──► `PENDING_APPROVAL`
+              ├── eligible LOW/MEDIUM + confidence >= 0.80 ──► `AUTO_APPROVED`
+              └── HIGH/CRITICAL, invalid evidence, injection or temperature excursion ──► `PENDING_APPROVAL`
                                                                             │
                                      Planned `/approve` endpoint ◄────────────┘ (Approver Key)
                                             │
                                             ▼
                                        `EXECUTED`
 ```
+
+`llm_rate_limited` outcomes are deferred using `Retry-After` (60 seconds when absent); quota exhaustion is routed to approval. The queue still uses `BRPOP`, so crash-safe at-least-once delivery remains unimplemented.
 
 ---
 
