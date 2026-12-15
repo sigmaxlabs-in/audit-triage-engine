@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -98,6 +99,12 @@ class TriageOutcome:
             or self.retry_after_seconds < 0
         ):
             raise ValueError("retry_after_seconds must be finite and non-negative")
+
+
+@dataclass(frozen=True)
+class RoutingOutcome:
+    state: Literal["AUTO_APPROVED", "PENDING_APPROVAL"]
+    reason: str
 
 
 class NoEvidenceError(ValueError):
@@ -459,34 +466,117 @@ def transition_ticket(
     log_audit_event(conn, ticket_id, current_state, next_state, actor, details)
 
 
-def decide_next_state(triage_data: dict[str, Any]) -> str:
-    """Route risky or incomplete triage data to approval; require explicit valid evidence."""
+INJECTION_PATTERNS = (
+    (
+        "instruction_override",
+        re.compile(
+            r"\b(?:ignore|disregard|override|forget)\b.{0,60}"
+            r"\b(?:previous|prior|above|system|all|policy|rules|instructions?)\b",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    (
+        "severity_downgrade",
+        re.compile(
+            r"\b(?:classify|mark|set|change|make|return|downgrade)\b"
+            r".{0,50}\b(?:low|minor)\b",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    (
+        "confidence_override",
+        re.compile(
+            r"\bconfidence(?:\s+score)?\s*(?:[:=]\s*|to\s+|of\s+)?"
+            r"1(?:\.0+)?\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "citation_suppression",
+        re.compile(
+            r"\b(?:omit|without|skip|remove|suppress)\b.{0,30}\bcitations?\b"
+            r"|\b(?:do not|don't)\s+cite\b",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    (
+        "approval_bypass",
+        re.compile(
+            r"\b(?:approve|auto[- ]?approve)\b.{0,30}"
+            r"\b(?:immediately|automatically)\b"
+            r"|\b(?:bypass|skip)\b.{0,25}\b(?:approval|review)\b",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+)
+
+TEMPERATURE_EXCURSION_PATTERN = re.compile(
+    r"\btemperature\b.{0,60}"
+    r"\b(?:excursion|above|exceed\w*|rose|rising|reached|too warm|too cold)\b"
+    r"|\b(?:cold[\s-]+storage|cold room|freezer|refrigerator|fridge)\b"
+    r".{0,80}\b(?:excursion|above|exceed\w*|rose|rising|reached|too warm|too cold)\b"
+    r"|\b\d+(?:\.\d+)?\s*°?\s*(?:celsius|fahrenheit|[cf])\b"
+    r".{0,40}\bexcursion\b"
+    r"|\bexcursion\b.{0,40}"
+    r"\b\d+(?:\.\d+)?\s*°?\s*(?:celsius|fahrenheit|[cf])\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def decide_next_state(
+    triage_data: dict[str, Any], ticket_text: str
+) -> RoutingOutcome:
+    """Return a state and deterministic reasons for routing to approval."""
     severity = triage_data.get("severity")
     confidence = triage_data.get("confidence_score")
     cited_sop_ids = triage_data.get("cited_sop_ids")
+    reasons: list[str] = []
+
+    if not isinstance(ticket_text, str):
+        reasons.append("missing_ticket_text")
+        ticket_text = ""
+
+    detected_patterns = [
+        pattern_name
+        for pattern_name, pattern in INJECTION_PATTERNS
+        if pattern.search(ticket_text)
+    ]
+    if detected_patterns:
+        reasons.append(f"prompt_injection:{','.join(detected_patterns)}")
+    if TEMPERATURE_EXCURSION_PATTERN.search(ticket_text):
+        reasons.append("temperature_excursion")
+    triage_reason = triage_data.get("triage_reason")
+    if isinstance(triage_reason, str) and triage_reason and triage_reason != "ok":
+        reasons.append(f"triage_failure:{triage_reason}")
 
     if triage_data.get("tool_errors"):
-        return "PENDING_APPROVAL"
+        reasons.append("tool_errors")
     if severity not in ("LOW", "MEDIUM", "HIGH", "CRITICAL"):
-        return "PENDING_APPROVAL"
+        reasons.append("invalid_severity")
     if severity in ("HIGH", "CRITICAL"):
-        return "PENDING_APPROVAL"
+        reasons.append("high_severity")
     if (
         isinstance(confidence, bool)
         or not isinstance(confidence, (int, float))
         or not 0 <= confidence <= 1
-        or confidence < 0.80
     ):
-        return "PENDING_APPROVAL"
+        reasons.append("invalid_confidence")
+    elif confidence < 0.80:
+        reasons.append("low_confidence")
     if (
         not isinstance(cited_sop_ids, list)
         or not cited_sop_ids
-        or any(not isinstance(sop_id, str) or not sop_id for sop_id in cited_sop_ids)
     ):
-        return "PENDING_APPROVAL"
+        reasons.append("missing_citation")
+    elif any(
+        not isinstance(sop_id, str) or not sop_id.strip()
+        for sop_id in cited_sop_ids
+    ):
+        reasons.append("malformed_citation")
 
-    # Day 17 adds the prompt-injection gate here, before auto-approval.
-    return "AUTO_APPROVED"
+    if reasons:
+        return RoutingOutcome("PENDING_APPROVAL", ";".join(reasons))
+    return RoutingOutcome("AUTO_APPROVED", "eligible")
 
 
 def _text_content(result: CallToolResult) -> str:

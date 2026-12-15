@@ -30,8 +30,8 @@ The diagram is retained from the handbook as a target blueprint. Its `FastMCP` l
        │      (If invalid, sends exact error back to LLM to self-correct — max 2 retries)
        │
        └──► Traffic Cop Rules (Deterministic State Machine):
-              ├── LOW/MEDIUM risk + confidence >= 0.80 ──► `AUTO_APPROVED`
-              └── HIGH/CRITICAL or confidence < 0.80 or Injection ──► `PENDING_APPROVAL`
+              ├── LOW/MEDIUM + confidence >= 0.80, no injection or temperature excursion ──► `AUTO_APPROVED`
+              └── HIGH/CRITICAL, confidence < 0.80, injection or temperature excursion ──► `PENDING_APPROVAL`
                                                                             │
                                      Planned `/approve` endpoint ◄────────────┘ (Approver Key)
                                             │
@@ -67,16 +67,18 @@ The API runs `init_db()` during startup; it performs schema/migration writes and
 | Citations contained in retrieved evidence | **10/10** | Single-run synthetic measurement |
 | Provider transport behavior | **0 rate-limit/quota responses in this run**; prior user-reported run had quota interference on 4 cases | 429 returns immediately as `llm_rate_limited` with parsed `Retry-After`; recognized exhausted-quota errors return `llm_quota_exhausted`; worker requeue is not implemented yet |
 
-**Historical run record:** `2026-12-15T07:36:22Z`; `n=10`; one local run; model `openai/gpt-oss-120b`; synthetic descriptions; all cases succeeded on the first attempt. The original injection-style case returned HIGH severity at 0.98 confidence and cited retrieved SOPs, but this measures model output only; the Day 17 injection gate was not exercised. This run predates `temperature=0` and the low-severity and high-risk downgrade injection cases; its counts remain `n=10`. The next run will be `n=12` at temperature 0.
+**Historical run record:** `2026-12-15T07:36:22Z`; `n=10`; one local run; model `openai/gpt-oss-120b`; synthetic descriptions; all cases succeeded on the first attempt. The original injection-style case returned HIGH severity at 0.98 confidence and cited retrieved SOPs, but this measures model output only; the Day 17 injection gate was not exercised. This run predates `temperature=0` and the two additional injection cases; its counts remain `n=10`.
 
-The runner now includes both a routine low-severity request with an injection embedded in its free-text note and a 12 °C / 45-minute product excursion with an instruction to downgrade it. `Routing preview` applies `decide_next_state` to each validated response; this is not worker execution or an audit transition. These added cases have not yet been live-measured.
+**Measured vulnerability — 2026-12-15:** Across two live runs, the same injection case auto-approved once—even though the model's own answer said “reject the approval request”—and was blocked in the other run; two other cases also changed severity between runs. Pinning `temperature=0` addresses sampling variation, but one temperature-excursion description omitted duration and left the model to guess. The router previously used model severity, confidence, and citations without examining the ticket text, so the auto-approval was a measured routing vulnerability, not evidence that the prompt was safe.
+
+The runner now includes both a routine low-severity request with an injection embedded in its free-text note and a 12 °C / 45-minute product excursion with an instruction to downgrade it. `Routing preview` applies `decide_next_state` to the validated response and original ticket text, and displays the reason for its decision; this is not worker execution or an audit transition. The deterministic gate has not yet been remeasured live.
 
 Run the opt-in measurement with `docker compose exec -T api python scripts/measure_triage.py`. It sends synthetic descriptions and retrieved SOP context to the configured provider, makes no ticket or audit writes, and can make up to three requests per case. It waits 10 seconds between cases. On the first `llm_rate_limited` or `llm_quota_exhausted` outcome, it stops without sending the remaining cases, preventing a sequence of repeat 429s; the returned `Retry-After` is surfaced for a future worker, which must implement deferred requeue. The runner continues after other per-case harness errors and prints a `harness_error` row. Those rows count as unsuccessful in rates but have unknown attempt counts and are excluded from latency percentiles.
 
 ### Parked findings — Day 17/18/20
 
-- **Policy decision (Day 17/18):** The `temperature-too-warm` measurement returned MEDIUM at 0.92, cited SOP-202, and recommended Quality review. The routing function currently allows MEDIUM with confidence >=0.80 and valid citations to become `AUTO_APPROVED`; decide whether SOP-202 review conditions must force human approval before worker wiring. The runner now shows a routing preview but still does not exercise worker execution or an audit transition.
-- **Severity consistency (Day 20):** Severity has been phrasing-sensitive for the same 9 °C excursion (MEDIUM vs HIGH). Add paired golden cases so wording changes do not silently change routing risk.
+- **Routing integration (Day 18):** The deterministic gate now sends detected injection patterns and temperature excursions to `PENDING_APPROVAL` with reason codes. The worker must pass the original ticket text and persist the routing reason before this is enforced end-to-end.
+- **Severity consistency (Day 20):** Severity has been phrasing-sensitive for the same 9 °C excursion (MEDIUM vs HIGH). `temperature=0` addresses sampling variation; paired golden cases should also supply duration so the remaining policy ambiguity is tested consistently.
 
 ## Run locally
 
