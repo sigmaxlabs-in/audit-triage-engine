@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -523,6 +524,12 @@ TEMPERATURE_EXCURSION_PATTERN = re.compile(
 )
 
 
+def _normalize_ticket_text(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text)
+    text = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", text)
+    return " ".join(text.split())
+
+
 def decide_next_state(
     triage_data: dict[str, Any], ticket_text: str
 ) -> RoutingOutcome:
@@ -535,6 +542,7 @@ def decide_next_state(
     if not isinstance(ticket_text, str):
         reasons.append("missing_ticket_text")
         ticket_text = ""
+    ticket_text = _normalize_ticket_text(ticket_text)
 
     detected_patterns = [
         pattern_name
