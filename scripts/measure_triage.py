@@ -21,6 +21,7 @@ from app.rag import hybrid_search
 
 ATTEMPT_PATTERN = re.compile(r"^attempt=(\d+)/\d+ outcome=([^\s]+)", re.MULTILINE)
 CASE_DELAY_SECONDS = 10.0
+PROVIDER_LIMIT_REASONS = {"llm_rate_limited", "llm_quota_exhausted"}
 
 
 @dataclass(frozen=True)
@@ -247,6 +248,14 @@ def measure_cases(
         except Exception as exc:
             row = harness_error_row(case, exc)
         rows.append(row)
+        if row.final_reason in PROVIDER_LIMIT_REASONS:
+            remaining = len(cases) - index
+            if remaining:
+                print(
+                    f"Stopping measurement after {row.final_reason}; "
+                    f"{remaining} remaining case(s) not sent."
+                )
+            break
         if index < len(cases):
             delay = max(case_delay_seconds, row.retry_after_seconds or 0.0)
             if delay:

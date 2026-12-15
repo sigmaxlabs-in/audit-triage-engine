@@ -60,14 +60,21 @@ The API runs `init_db()` during startup; it performs schema/migration writes and
 
 | Metric | Measured | Target / interpretation |
 |---|---:|---|
-| First-attempt schema pass rate | Not measured; the ten-ticket run is pending | **Target trigger:** investigate prompt quality below 80%; not a measured baseline |
-| JSON-fence rate | Not measured; the ten-ticket run is pending | Observe before changing the prompt; reject fences and fix the prompt rather than stripping them |
-| Provider transport behavior | Prior user-reported ten-case run: free-tier quota interference on 4 cases; post-fix live run not performed | 429 returns immediately as `llm_rate_limited` with parsed `Retry-After`; recognized exhausted-quota errors return `llm_quota_exhausted`; worker requeue is not implemented yet |
-| Context-ready to validated-decision p95 | Not measured | **Target:** <8 seconds; API intake has a separate <100 ms objective |
+| First-attempt validated-decision rate | **10/10 (100%)** | **Target trigger:** investigate prompt quality below 80%; one smoke run is not a benchmark |
+| JSON-fence attempts | **0/10** | Fences remain rejected; fix the prompt rather than stripping them |
+| Final validated-decision rate | **10/10 (100%)** | All ten cases returned `reason="ok"` |
+| Context-ready to validated-decision latency | **p50 1.553 s; p95 2.209 s** | **Target:** p95 <8 seconds; API intake has a separate <100 ms objective |
+| Citations contained in retrieved evidence | **10/10** | Single-run synthetic measurement |
+| Provider transport behavior | **0 rate-limit/quota responses in this run**; prior user-reported run had quota interference on 4 cases | 429 returns immediately as `llm_rate_limited` with parsed `Retry-After`; recognized exhausted-quota errors return `llm_quota_exhausted`; worker requeue is not implemented yet |
 
-Run the opt-in ten-ticket live measurement with `docker compose exec -T api python scripts/measure_triage.py`. It sends synthetic descriptions and retrieved SOP context to the configured provider, makes no ticket or audit writes, and may make up to 30 provider requests across retries. It waits 10 seconds between cases or longer when the provider supplies `Retry-After`; the production triage path returns quota/rate-limit outcomes without sleeping, and the not-yet-built worker must use these signals for deferred requeue. The output includes the model, UTC measurement time, per-case outcomes, citation/evidence checks, and latency percentiles. Treat one run as a smoke measurement, not a benchmark.
+**Run record:** `2026-12-15T07:36:22Z`; `n=10`; one local run; model `openai/gpt-oss-120b`; synthetic descriptions; all cases succeeded on the first attempt. The injection-style case returned HIGH severity at 0.98 confidence and cited retrieved SOPs, but this measures model output only: the Day 17 injection gate and worker routing were not exercised. Treat these numbers as a smoke measurement, not a benchmark.
 
-The runner continues after a per-case harness error and prints a `harness_error` row. Such rows count as unsuccessful in the rates but have unknown attempt counts and are excluded from latency percentiles.
+Run the opt-in measurement with `docker compose exec -T api python scripts/measure_triage.py`. It sends synthetic descriptions and retrieved SOP context to the configured provider, makes no ticket or audit writes, and can make up to three requests per case. It waits 10 seconds between cases. On the first `llm_rate_limited` or `llm_quota_exhausted` outcome, it stops without sending the remaining cases, preventing a sequence of repeat 429s; the returned `Retry-After` is surfaced for a future worker, which must implement deferred requeue. The runner continues after other per-case harness errors and prints a `harness_error` row. Those rows count as unsuccessful in rates but have unknown attempt counts and are excluded from latency percentiles.
+
+### Parked findings — Day 17/18/20
+
+- **Policy decision (Day 17/18):** The `temperature-too-warm` measurement returned MEDIUM at 0.92, cited SOP-202, and recommended Quality review. The routing function currently allows MEDIUM with confidence >=0.80 and valid citations to become `AUTO_APPROVED`; decide whether SOP-202 review conditions must force human approval before worker wiring. The measurement runner does not execute this routing step.
+- **Severity consistency (Day 20):** Severity has been phrasing-sensitive for the same 9 °C excursion (MEDIUM vs HIGH). Add paired golden cases so wording changes do not silently change routing risk.
 
 ## Run locally
 

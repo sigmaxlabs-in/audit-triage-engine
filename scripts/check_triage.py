@@ -458,6 +458,47 @@ def check_measurement_failure_recovery():
     return "failed case is recorded; later case runs; failure-only report renders"
 
 
+def check_measurement_stops_after_provider_limit():
+    cases = tuple(
+        MeasurementCase(f"case-{index}", "test", "synthetic input")
+        for index in range(1, 4)
+    )
+
+    for reason in ("llm_rate_limited", "llm_quota_exhausted"):
+        visited = []
+
+        def fake_measure_case(case, _index):
+            visited.append(case.label)
+            return MeasurementRow(
+                label=case.label,
+                first_outcome=reason,
+                attempt_count=1,
+                final_reason=reason,
+                latency_seconds=0.1,
+                retry_after_seconds=30.0,
+                severity=None,
+                confidence_score=None,
+                recommended_action=None,
+                evidence_sop_ids=["SOP-101"],
+                cited_sop_ids=None,
+                citations_subset_evidence=None,
+                attempt_outcomes=[reason],
+            )
+
+        with (
+            patch("scripts.measure_triage.measure_case", side_effect=fake_measure_case),
+            patch("scripts.measure_triage.time.sleep") as sleep,
+        ):
+            rows = measure_cases(cases, case_delay_seconds=10.0)
+
+        assert visited == ["case-1"], f"{reason} continued to later cases"
+        assert len(rows) == 1
+        assert rows[0].final_reason == reason
+        sleep.assert_not_called()
+
+    return "rate limit and quota outcomes stop further provider calls"
+
+
 def main():
     run_group(1, "Strict decision schema", [
         ("string confidence rejected", lambda: check_schema_rejects("0.9")),
@@ -547,6 +588,7 @@ def main():
         ("Retry-After parsed safely", check_retry_after_parser),
         ("rate limit outcome does not sleep", check_provider_requeues_rate_limit_without_sleep),
         ("case failures do not abort the run", check_measurement_failure_recovery),
+        ("measurement stops after provider limit", check_measurement_stops_after_provider_limit),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")
