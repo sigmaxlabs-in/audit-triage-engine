@@ -28,6 +28,8 @@ services:
 
   worker:
     build: .
+    ports:
+      - "9100:9100"
     env_file:
       - .env
     environment:
@@ -39,6 +41,16 @@ services:
       - db
       - redis
     command: ["python", "-m", "workers.triage_worker"]
+
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+    depends_on:
+      - api
+      - worker
 
 volumes:
   pgdata:

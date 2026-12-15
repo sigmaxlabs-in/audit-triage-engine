@@ -6,7 +6,7 @@ import json
 import os
 import sys
 import uuid
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from pathlib import Path
@@ -611,6 +611,13 @@ def check_worker_routes_with_original_ticket_description():
 
 
 def check_worker_defers_rate_limited_ticket():
+    from prometheus_client import REGISTRY
+
+    rate_limit_labels = {"reason": "llm_rate_limited"}
+    abandoned_before = (
+        REGISTRY.get_sample_value("triage_abandoned_total", rate_limit_labels)
+        or 0.0
+    )
     ticket_id = uuid.uuid4()
     ticket = {
         "id": ticket_id,
@@ -649,6 +656,11 @@ def check_worker_defers_rate_limited_ticket():
         "triage_delayed_queue",
         {str(ticket_id): 1012.5},
     )
+    abandoned_after = (
+        REGISTRY.get_sample_value("triage_abandoned_total", rate_limit_labels)
+        or 0.0
+    )
+    assert abandoned_after - abandoned_before == 1.0
     return "rate-limited ticket is persisted and deferred using Retry-After"
 
 
@@ -962,6 +974,184 @@ def check_measurement_failure_recovery():
     return "failed case is recorded; later case runs; failure-only report renders"
 
 
+def _run_worker_metrics_case(
+    context,
+    *,
+    decision=None,
+    routing=None,
+    llm_call=None,
+    perf_counter_values=None,
+):
+    ticket_id = uuid.uuid4()
+    ticket = {
+        "id": ticket_id,
+        "service_name": "quality",
+        "description": "Routine calibration scheduling request.",
+        "status": "CONTEXT_GATHERED",
+        "triage_result": None,
+    }
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value.fetchone.return_value = ticket
+
+    with ExitStack() as stack:
+        stack.enter_context(
+            patch("workers.triage_worker.get_conn", return_value=conn)
+        )
+        stack.enter_context(
+            patch(
+                "workers.triage_worker.gather_mcp_context",
+                new=AsyncMock(return_value=context),
+            )
+        )
+        stack.enter_context(
+            patch("workers.triage_worker._persist_routed_result")
+        )
+        if decision is not None:
+            outcome = TriageOutcome(decision, "ok")
+            triage_data = decision.model_dump(mode="json")
+            stack.enter_context(
+                patch(
+                    "workers.triage_worker.triage_and_route",
+                    return_value=(outcome, triage_data, routing),
+                )
+            )
+        else:
+            stack.enter_context(
+                patch(
+                    "workers.triage_worker.run_triage_with_retries",
+                    side_effect=lambda current_ticket, current_context: (
+                        run_triage_with_retries(
+                            current_ticket,
+                            current_context,
+                            llm_call=llm_call,
+                        )
+                    ),
+                )
+            )
+        if perf_counter_values is not None:
+            stack.enter_context(
+                patch(
+                    "workers.triage_worker.time.perf_counter",
+                    side_effect=perf_counter_values,
+                )
+            )
+
+        triage_worker.process_ticket(ticket_id)
+
+
+def check_tickets_total_increments():
+    from prometheus_client import REGISTRY
+
+    labels = {"final_status": "AUTO_APPROVED", "severity": "LOW"}
+    before = REGISTRY.get_sample_value("tickets_total", labels) or 0.0
+    decision = TriageDecision.model_validate(BASE_DECISION)
+    _run_worker_metrics_case(
+        {"sop_matches": CONTEXT["sop_matches"], "tool_errors": {}},
+        decision=decision,
+        routing=RoutingOutcome("AUTO_APPROVED", "eligible"),
+    )
+    after = REGISTRY.get_sample_value("tickets_total", labels) or 0.0
+    assert after - before == 1.0, f"Expected delta=1, got {after - before}"
+    return "real worker route increments tickets_total by 1"
+
+
+def check_triage_duration_observes():
+    from prometheus_client import REGISTRY
+
+    count_before = REGISTRY.get_sample_value("triage_duration_seconds_count") or 0.0
+    sum_before = REGISTRY.get_sample_value("triage_duration_seconds_sum") or 0.0
+    decision = TriageDecision.model_validate(BASE_DECISION)
+    _run_worker_metrics_case(
+        {"sop_matches": CONTEXT["sop_matches"], "tool_errors": {}},
+        decision=decision,
+        routing=RoutingOutcome("AUTO_APPROVED", "eligible"),
+        perf_counter_values=[100.0, 101.5],
+    )
+    count_after = REGISTRY.get_sample_value("triage_duration_seconds_count") or 0.0
+    sum_after = REGISTRY.get_sample_value("triage_duration_seconds_sum") or 0.0
+    assert count_after - count_before == 1.0
+    assert abs((sum_after - sum_before) - 1.5) < 0.01
+    return "real worker decision observes one 1.5s duration"
+
+
+def check_llm_retries_increments():
+    from prometheus_client import REGISTRY
+
+    before = REGISTRY.get_sample_value("llm_validation_retries_total") or 0.0
+    responses = iter(["not json", "not json", valid_response()])
+    with redirect_stderr(io.StringIO()), patch("app.agent.time.sleep"):
+        outcome = run_triage_with_retries(
+            TICKET,
+            CONTEXT,
+            llm_call=lambda _messages: next(responses),
+        )
+    after_recovery = (
+        REGISTRY.get_sample_value("llm_validation_retries_total") or 0.0
+    )
+    assert outcome.decision is not None
+    assert after_recovery - before == 2.0
+
+    invalid_schema = json.dumps({**BASE_DECISION, "confidence_score": "0.9"})
+    with redirect_stderr(io.StringIO()), patch("app.agent.time.sleep"):
+        failed_outcome = run_triage_with_retries(
+            TICKET,
+            CONTEXT,
+            llm_call=lambda _messages: invalid_schema,
+        )
+    after_failure = (
+        REGISTRY.get_sample_value("llm_validation_retries_total") or 0.0
+    )
+    assert failed_outcome.reason == "schema"
+    assert after_failure - after_recovery == 2.0, (
+        f"Expected two sent correction prompts, got {after_failure - after_recovery}"
+    )
+    return "recovered and exhausted triage each count only the two sent corrections"
+
+
+def check_abandoned_increments():
+    from prometheus_client import REGISTRY
+
+    no_evidence_labels = {"reason": "no_evidence"}
+    schema_labels = {"reason": "schema"}
+    no_evidence_before = (
+        REGISTRY.get_sample_value("triage_abandoned_total", no_evidence_labels)
+        or 0.0
+    )
+    schema_before = (
+        REGISTRY.get_sample_value("triage_abandoned_total", schema_labels) or 0.0
+    )
+    duration_before = (
+        REGISTRY.get_sample_value("triage_duration_seconds_count") or 0.0
+    )
+
+    _run_worker_metrics_case({"sop_matches": [], "tool_errors": {}})
+    no_evidence_after = (
+        REGISTRY.get_sample_value("triage_abandoned_total", no_evidence_labels)
+        or 0.0
+    )
+    assert no_evidence_after - no_evidence_before == 1.0
+    duration_after_no_evidence = (
+        REGISTRY.get_sample_value("triage_duration_seconds_count") or 0.0
+    )
+    assert duration_after_no_evidence == duration_before
+
+    invalid_schema = json.dumps({**BASE_DECISION, "confidence_score": "0.9"})
+    with patch("app.agent.time.sleep"):
+        _run_worker_metrics_case(
+            {"sop_matches": CONTEXT["sop_matches"], "tool_errors": {}},
+            llm_call=lambda _messages: invalid_schema,
+        )
+    schema_after = (
+        REGISTRY.get_sample_value("triage_abandoned_total", schema_labels) or 0.0
+    )
+    assert schema_after - schema_before == 1.0
+    duration_after_schema = (
+        REGISTRY.get_sample_value("triage_duration_seconds_count") or 0.0
+    )
+    assert duration_after_schema == duration_before
+    return "real worker abandons count once for no_evidence and schema"
+
+
 def check_measurement_stops_after_provider_limit():
     cases = tuple(
         MeasurementCase(f"case-{index}", "test", "synthetic input")
@@ -1115,6 +1305,12 @@ def main():
         ("quota exhaustion routes to approval", check_worker_routes_quota_exhaustion_to_approval),
         ("startup recovery sweep re-enqueues stale tickets", check_worker_recovers_stale_tickets),
         ("recovery sweep runs at startup and periodically", check_worker_runs_recovery_on_startup_and_periodically),
+    ])
+    run_group(13, "Day 19 metrics", [
+        ("tickets_total increments on route", check_tickets_total_increments),
+        ("triage_duration_seconds observes", check_triage_duration_observes),
+        ("llm_validation_retries_total increments per retry", check_llm_retries_increments),
+        ("triage_abandoned_total increments on failure", check_abandoned_increments),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")

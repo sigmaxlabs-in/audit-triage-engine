@@ -9,6 +9,7 @@ from typing import Any
 
 import psycopg
 import redis
+from prometheus_client import start_http_server
 from redis.retry import Retry
 from redis.backoff import ExponentialBackoff
 
@@ -22,6 +23,12 @@ from app.agent import (
     transition_ticket,
 )
 from app.db import get_conn, log_audit_event
+from app.metrics import (
+    llm_validation_retries_total,
+    tickets_total,
+    triage_abandoned_total,
+    triage_duration_seconds,
+)
 
 TRIAGE_QUEUE_KEY = "triage_queue"
 DELAYED_QUEUE_KEY = "triage_delayed_queue"
@@ -359,7 +366,14 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
             record_context_gathered(str(ticket_id), context)
             current_state = "CONTEXT_GATHERED"
 
+        # Start timing from context-ready to validated decision
+        triage_start = time.perf_counter()
+
         outcome, triage_data, routing = triage_and_route(ticket, context)
+        elapsed = time.perf_counter() - triage_start
+        if outcome.decision is not None:
+            triage_duration_seconds.observe(elapsed)
+
         if outcome.reason == "llm_rate_limited":
             deferral_count = _rate_limit_deferral_count(
                 ticket["triage_result"]
@@ -380,6 +394,14 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
                     "provider_rate_limited_exhausted",
                     "provider_rate_limited_exhausted",
                 )
+                # Record metrics for exhausted rate limit
+                severity = triage_data.get("severity", "UNKNOWN")
+                tickets_total.labels(
+                    final_status="PENDING_APPROVAL", severity=severity
+                ).inc()
+                triage_abandoned_total.labels(
+                    reason="provider_rate_limited_exhausted"
+                ).inc()
                 current_state = "PENDING_APPROVAL"
                 print(
                     f"Ticket {ticket_id} routed to PENDING_APPROVAL: "
@@ -397,6 +419,7 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
             triage_data["rate_limit_deferrals"] = deferral_count + 1
             triage_data["retry_at_epoch"] = retry_at_epoch
             triage_data["retry_after_seconds"] = delay_seconds
+            triage_abandoned_total.labels(reason=outcome.reason).inc()
             _persist_deferred_result(ticket_id, triage_data, delay_seconds)
             deferred_result_persisted = True
             r.zadd(
@@ -410,6 +433,10 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
             )
             return
 
+        # Record abandoned tickets (no validated decision, not rate-limited)
+        if outcome.decision is None:
+            triage_abandoned_total.labels(reason=outcome.reason).inc()
+
         triage_data["routing_state"] = routing.state
         triage_data["routing_reason"] = routing.reason
         _persist_routed_result(
@@ -419,6 +446,9 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
             routing.reason,
             outcome.reason,
         )
+        # Record successful routing metrics
+        severity = triage_data.get("severity", "UNKNOWN")
+        tickets_total.labels(final_status=routing.state, severity=severity).inc()
         current_state = routing.state
         print(
             f"Ticket {ticket_id} routed to {routing.state}: {routing.reason}",
@@ -447,6 +477,8 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
 def run_worker():
     """Consume tickets continuously and replace global r after Redis ConnectionError."""
     global r
+    # Start Prometheus metrics HTTP server on port 9100
+    start_http_server(9100)
     last_recovery_sweep = 0.0
     while True:
         try:

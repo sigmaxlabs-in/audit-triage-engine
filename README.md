@@ -122,7 +122,7 @@ Requirements: Docker Compose and curl.
 - **Schema gate vs prompt KPI:** release-gate pass means every golden case yields a validated `TriageDecision` within three attempts; a `None` result fails the case and is reason-coded so no-evidence is not mislabeled as a schema failure. First-attempt pass rate is tracked separately as a prompt-quality KPI. Pre-registered prompt-review trigger: below **80%** first-attempt pass rate on the golden set (an initial target to reassess against measured results, not a release gate).
 - **Fenced JSON:** reject Markdown fences and spend a retry; log the `fence` reason. If fences appear, fix the prompt rather than silently stripping them.
 - **Provider retry budget:** a triage call has at most three total attempts shared by transport and validation retries; a 5-second request timeout plus bounded backoff can exceed the 8-second p95 target in the tail.
-- **Visible triage abandonment:** Day 19 should count tickets that have no validated decision with `triage_abandoned_total{reason=...}`; the worker being up is not proof that triage is succeeding.
+- **Visible triage abandonment:** `triage_abandoned_total{reason=...}` counts tickets that have no validated decision; the worker being up is not proof that triage is succeeding. Prometheus scrapes API metrics at `api:8000/metrics` and worker-owned triage metrics at `worker:9100/metrics`.
 - **`dict_row` in psycopg:** result fields are self-describing and stay associated with their columns if a query's selected column order changes.
 - **Strict request models (`extra="forbid"`):** reject unexpected ticket fields instead of silently accepting misspelled or unsupported input.
 - **Timing-safe API-key comparisons:** use `secrets.compare_digest` for key checks.
@@ -139,7 +139,7 @@ Requirements: Docker Compose and curl.
 - Wiring the LLM triage helper and structured-output retries into the worker.
 - Applying the FSM to the complete triage and approval lifecycle.
 - At-least-once queue delivery: current `BRPOP` is at-most-once, so a worker crash after pop can strand a ticket in `RECEIVED`. Day 21 should move items to a processing list (`BRPOPLPUSH`/`LMOVE`), acknowledge after commit, and add visibility for tickets stuck in `RECEIVED`.
-- Prometheus metrics and the full schema, injection-block, HITL, and citation-recall evaluation gate.
+- The full schema, injection-block, HITL, and citation-recall evaluation gate.
 - A dedicated read-only PostgreSQL role for the MCP server.
 
 These are roadmap items, not capabilities claimed by the current implementation.

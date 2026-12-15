@@ -18,6 +18,7 @@ from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.db import get_conn, log_audit_event
+from app.metrics import llm_validation_retries_total
 
 
 MCP_TOOL_TIMEOUT_SECONDS = 2.0
@@ -373,6 +374,8 @@ def run_triage_with_retries(
             return TriageOutcome(decision, "ok")
 
         _log_triage_attempt(attempt, outcome, len(messages), error)
+        if attempt < LLM_MAX_ATTEMPTS:
+            llm_validation_retries_total.inc()
         messages[-1]["content"] = (
             f"Your previous response failed with {outcome}: {error}. "
             "Correct it and return ONLY raw JSON, without Markdown fences."

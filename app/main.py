@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 import redis
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app.auth import get_current_role, validate_api_keys
 from app.db import get_conn, init_db, log_audit_event
@@ -73,6 +74,14 @@ def health():
         ) from exc
 
     return {"status": "ok", "db": "connected", "redis": "connected"}
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics():
+    return Response(
+        content=generate_latest(),
+        media_type=CONTENT_TYPE_LATEST,
+    )
 
 
 @app.post("/v1/tickets", status_code=201)
