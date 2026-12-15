@@ -148,6 +148,7 @@ def call_llm(messages: list[dict[str, str]]) -> str:
             headers={"Authorization": f"Bearer {api_key}"},
             json={
                 "model": LLM_MODEL,
+                "temperature": 0,
                 "messages": messages,
                 "response_format": {"type": "json_object"},
             },
