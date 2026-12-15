@@ -320,7 +320,10 @@ def run_triage_with_retries(
             _log_triage_attempt(
                 attempt, exc.reason_code, len(messages), str(exc)
             )
-            if not exc.retryable:
+            if not exc.retryable or exc.reason_code in {
+                "llm_rate_limited",
+                "llm_quota_exhausted",
+            }:
                 return TriageOutcome(
                     None,
                     exc.reason_code,

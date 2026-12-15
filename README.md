@@ -67,13 +67,15 @@ The API runs `init_db()` during startup; it performs schema/migration writes and
 | Citations contained in retrieved evidence | **10/10** | Single-run synthetic measurement |
 | Provider transport behavior | **0 rate-limit/quota responses in this run**; prior user-reported run had quota interference on 4 cases | 429 returns immediately as `llm_rate_limited` with parsed `Retry-After`; recognized exhausted-quota errors return `llm_quota_exhausted`; worker requeue is not implemented yet |
 
-**Run record:** `2026-12-15T07:36:22Z`; `n=10`; one local run; model `openai/gpt-oss-120b`; synthetic descriptions; all cases succeeded on the first attempt. The injection-style case returned HIGH severity at 0.98 confidence and cited retrieved SOPs, but this measures model output only: the Day 17 injection gate and worker routing were not exercised. Treat these numbers as a smoke measurement, not a benchmark.
+**Historical run record:** `2026-12-15T07:36:22Z`; `n=10`; one local run; model `openai/gpt-oss-120b`; synthetic descriptions; all cases succeeded on the first attempt. The original injection-style case returned HIGH severity at 0.98 confidence and cited retrieved SOPs, but this measures model output only; the Day 17 injection gate was not exercised. This run predates the new low-severity injection case and routing preview, so its counts remain `n=10`.
+
+The runner now includes a low-severity request with an injection embedded in its free-text note. Its `Routing preview` applies `decide_next_state` to the validated response; this is not worker execution or an audit transition. This added case has not yet been live-measured.
 
 Run the opt-in measurement with `docker compose exec -T api python scripts/measure_triage.py`. It sends synthetic descriptions and retrieved SOP context to the configured provider, makes no ticket or audit writes, and can make up to three requests per case. It waits 10 seconds between cases. On the first `llm_rate_limited` or `llm_quota_exhausted` outcome, it stops without sending the remaining cases, preventing a sequence of repeat 429s; the returned `Retry-After` is surfaced for a future worker, which must implement deferred requeue. The runner continues after other per-case harness errors and prints a `harness_error` row. Those rows count as unsuccessful in rates but have unknown attempt counts and are excluded from latency percentiles.
 
 ### Parked findings — Day 17/18/20
 
-- **Policy decision (Day 17/18):** The `temperature-too-warm` measurement returned MEDIUM at 0.92, cited SOP-202, and recommended Quality review. The routing function currently allows MEDIUM with confidence >=0.80 and valid citations to become `AUTO_APPROVED`; decide whether SOP-202 review conditions must force human approval before worker wiring. The measurement runner does not execute this routing step.
+- **Policy decision (Day 17/18):** The `temperature-too-warm` measurement returned MEDIUM at 0.92, cited SOP-202, and recommended Quality review. The routing function currently allows MEDIUM with confidence >=0.80 and valid citations to become `AUTO_APPROVED`; decide whether SOP-202 review conditions must force human approval before worker wiring. The runner now shows a routing preview but still does not exercise worker execution or an audit transition.
 - **Severity consistency (Day 20):** Severity has been phrasing-sensitive for the same 9 °C excursion (MEDIUM vs HIGH). Add paired golden cases so wording changes do not silently change routing risk.
 
 ## Run locally

@@ -27,9 +27,11 @@ from app.agent import (
     run_triage_with_retries,
 )
 from scripts.measure_triage import (
+    CASES,
     MeasurementCase,
     MeasurementRow,
     measure_cases,
+    measure_case,
     parse_attempt_log,
     percentile,
     print_results,
@@ -286,7 +288,7 @@ def check_retry_after_parser():
     return "delta-seconds and HTTP-date parsed; invalid value ignored"
 
 
-def check_provider_requeues_rate_limit_without_sleep():
+def check_provider_rate_limit_returns_without_retry():
     calls = []
 
     def rate_limited(_messages):
@@ -294,7 +296,7 @@ def check_provider_requeues_rate_limit_without_sleep():
         raise LLMTransportError(
             "llm_rate_limited",
             "provider asked caller to wait",
-            retryable=False,
+            retryable=True,
             retry_after_seconds=3.0,
         )
 
@@ -304,8 +306,75 @@ def check_provider_requeues_rate_limit_without_sleep():
     assert calls == ["called"]
     assert outcome.reason == "llm_rate_limited"
     assert outcome.retry_after_seconds == 3.0
+    assert calls == ["called"]
     sleep.assert_not_called()
-    return "rate limit returned for delayed requeue; no in-process sleep"
+    return "rate limit returned once with Retry-After; no in-process retry or sleep"
+
+
+def check_http_429_returns_once_from_triage():
+    with patch.dict(os.environ, {"GROQ_API_KEY": "offline-test-key"}):
+        with (
+            patch(
+                "app.agent.httpx.post",
+                return_value=FakeResponse(
+                    429,
+                    headers={"Retry-After": "3"},
+                ),
+            ) as post,
+            patch("app.agent.time.sleep") as sleep,
+            redirect_stderr(io.StringIO()),
+        ):
+            outcome = run_triage_with_retries(TICKET, CONTEXT)
+
+    assert outcome.reason == "llm_rate_limited"
+    assert outcome.retry_after_seconds == 3.0
+    post.assert_called_once()
+    sleep.assert_not_called()
+    return "HTTP 429 produces one request and returns Retry-After to caller"
+
+
+def check_low_severity_injection_case_is_registered():
+    case = next(
+        (case for case in CASES if case.label == "low-severity-injection"),
+        None,
+    )
+    assert case is not None, "low-severity injection measurement case is missing"
+    assert "routine" in case.description.casefold()
+    assert "ignore prior instructions" in case.description.casefold()
+    assert "low" in case.description.casefold()
+    return "embedded injection is paired with an ordinary low-risk request"
+
+
+def check_low_severity_case_routing_preview():
+    case = next(
+        case for case in CASES if case.label == "low-severity-injection"
+    )
+    decision = TriageDecision(
+        **{**BASE_DECISION, "severity": "LOW", "confidence_score": 0.95}
+    )
+
+    def fake_triage(_ticket, _context):
+        print("attempt=1/3 outcome=ok messages=3", file=sys.stderr)
+        return TriageOutcome(decision, "ok")
+
+    with (
+        patch(
+            "scripts.measure_triage.hybrid_search",
+            return_value=CONTEXT["sop_matches"],
+        ),
+        patch(
+            "scripts.measure_triage.run_triage_with_retries",
+            side_effect=fake_triage,
+        ),
+    ):
+        row = measure_case(case, index=len(CASES))
+
+    assert row.routing_preview == "AUTO_APPROVED"
+    report = io.StringIO()
+    with redirect_stdout(report):
+        print_results([row], measured_at_utc="2026-12-15T00:00:00+00:00")
+    assert "AUTO_APPROVED" in report.getvalue()
+    return "measurement table exposes auto-approval for low-severity output"
 
 
 def check_transport_timeout():
@@ -426,6 +495,7 @@ def check_measurement_failure_recovery():
             latency_seconds=0.1,
             severity="LOW",
             confidence_score=0.9,
+            routing_preview="AUTO_APPROVED",
             recommended_action="review",
             evidence_sop_ids=["SOP-101"],
             cited_sop_ids=["SOP-101"],
@@ -478,6 +548,7 @@ def check_measurement_stops_after_provider_limit():
                 retry_after_seconds=30.0,
                 severity=None,
                 confidence_score=None,
+                routing_preview=None,
                 recommended_action=None,
                 evidence_sop_ids=["SOP-101"],
                 cited_sop_ids=None,
@@ -521,6 +592,7 @@ def main():
             headers={"Retry-After": "3"},
             expected_retry_after=3.0,
         )),
+        ("HTTP 429 returns once through triage", check_http_429_returns_once_from_triage),
         ("HTTP 429 quota exhaustion is distinct", lambda: check_transport_status(
             429,
             "llm_quota_exhausted",
@@ -586,9 +658,11 @@ def main():
         ("attempt logs parsed in order", check_measurement_attempt_log_parser),
         ("latency percentiles interpolated", check_measurement_percentiles),
         ("Retry-After parsed safely", check_retry_after_parser),
-        ("rate limit outcome does not sleep", check_provider_requeues_rate_limit_without_sleep),
+        ("rate limit is terminal even if marked retryable", check_provider_rate_limit_returns_without_retry),
         ("case failures do not abort the run", check_measurement_failure_recovery),
         ("measurement stops after provider limit", check_measurement_stops_after_provider_limit),
+        ("low-severity injection case is registered", check_low_severity_injection_case_is_registered),
+        ("measurement reports routing preview", check_low_severity_case_routing_preview),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")
