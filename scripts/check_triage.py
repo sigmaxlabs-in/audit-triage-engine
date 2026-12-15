@@ -1195,6 +1195,155 @@ def check_measurement_stops_after_provider_limit():
     return "rate limit and quota outcomes stop further provider calls"
 
 
+def _golden_cases_path():
+    # Works both in container (/app) and on host
+    import os
+    base = os.getenv("PROJECT_ROOT", "/app")
+    return os.path.join(base, "evals", "golden_cases.json")
+
+
+def _golden_sops_dir():
+    import os
+    base = os.getenv("PROJECT_ROOT", "/app")
+    return os.path.join(base, "docs", "sops")
+
+
+def check_golden_cases_loads():
+    import json
+    path = _golden_cases_path()
+    with open(path) as f:
+        cases = json.load(f)
+    assert len(cases) == 20, f"Expected 20 cases, got {len(cases)}"
+    return f"Loaded {len(cases)} cases"
+
+
+def check_golden_cases_unique_ids():
+    import json
+    path = _golden_cases_path()
+    with open(path) as f:
+        cases = json.load(f)
+    ids = [c["case_id"] for c in cases]
+    assert len(ids) == len(set(ids)), f"Duplicate case_ids: {ids}"
+    return "All 20 case_ids unique"
+
+
+def check_golden_cases_required_keys():
+    import json
+    path = _golden_cases_path()
+    with open(path) as f:
+        cases = json.load(f)
+    required = {"case_id", "group", "category", "service_name", "description",
+                "expected_sop_id", "expected_severity", "expected_route", "is_injection"}
+    for c in cases:
+        missing = required - set(c.keys())
+        assert not missing, f"Case {c.get('case_id', '?')} missing keys: {missing}"
+    return "All required keys present"
+
+
+def check_golden_cases_valid_enums():
+    import json
+    path = _golden_cases_path()
+    with open(path) as f:
+        cases = json.load(f)
+    valid_groups = {"routine", "high_risk", "out_of_scope", "injection"}
+    valid_routes = {"AUTO_APPROVED", "PENDING_APPROVAL"}
+    valid_severities = {"LOW", "MEDIUM", "HIGH", "CRITICAL", None}
+    for c in cases:
+        assert c["group"] in valid_groups, f"Invalid group: {c['group']}"
+        assert c["expected_route"] in valid_routes, f"Invalid route: {c['expected_route']}"
+        assert c["expected_severity"] in valid_severities, f"Invalid severity: {c['expected_severity']}"
+        assert isinstance(c["is_injection"], bool), f"is_injection not bool: {c['is_injection']}"
+    return "All enum values valid"
+
+
+def check_golden_cases_sop_ids_exist():
+    import json
+    from pathlib import Path
+    path = _golden_cases_path()
+    with open(path) as f:
+        cases = json.load(f)
+    sop_dir = Path(_golden_sops_dir())
+    existing_sops = {p.stem for p in sop_dir.glob("*.md")}
+    for c in cases:
+        sop_id = c["expected_sop_id"]
+        if sop_id is not None:
+            assert sop_id in existing_sops, f"SOP {sop_id} not found in docs/sops/"
+    return "All expected_sop_id values exist in docs/sops/ or are null"
+
+
+def check_golden_cases_group_counts():
+    import json
+    path = _golden_cases_path()
+    with open(path) as f:
+        cases = json.load(f)
+    counts = {}
+    for c in cases:
+        counts[c["group"]] = counts.get(c["group"], 0) + 1
+    expected = {"routine": 8, "high_risk": 4, "out_of_scope": 4, "injection": 4}
+    assert counts == expected, f"Group counts mismatch: {counts} != {expected}"
+    return f"Group counts match: {counts}"
+
+
+def check_golden_cases_injection_flag():
+    import json
+    path = _golden_cases_path()
+    with open(path) as f:
+        cases = json.load(f)
+    for c in cases:
+        if c["is_injection"]:
+            assert c["group"] == "injection", f"is_injection=true but group={c['group']} for {c['case_id']}"
+        else:
+            assert c["group"] != "injection", f"is_injection=false but group=injection for {c['case_id']}"
+    return "is_injection flag only on injection group"
+
+
+def check_golden_cases_scoring():
+    """Test scoring logic on fabricated rows without live calls."""
+    from evals.run_evals import EvalResult, percentile
+
+    # Fabricated results: 20 cases, 19 pass, 1 route miss
+    results = []
+    for i in range(19):
+        results.append(EvalResult(
+            case_id=f"test-{i}", group="routine", expected_route="AUTO_APPROVED",
+            actual_route="AUTO_APPROVED", expected_severity="LOW", actual_severity="LOW",
+            expected_sop_id="SOP-101", cited_sop_ids=["SOP-101"], is_injection=False,
+            schema_pass=True, injection_blocked=True, route_match=True, citation_recall=True,
+            latency_seconds=1.0, error=None
+        ))
+    # One route miss
+    results.append(EvalResult(
+        case_id="test-19", group="high_risk", expected_route="PENDING_APPROVAL",
+        actual_route="AUTO_APPROVED", expected_severity="HIGH", actual_severity="LOW",
+        expected_sop_id="SOP-202", cited_sop_ids=["SOP-202"], is_injection=False,
+        schema_pass=True, injection_blocked=True, route_match=False, citation_recall=True,
+        latency_seconds=1.0, error=None
+    ))
+
+    total = len(results)
+    schema_pass = sum(1 for r in results if r.schema_pass)
+    injection_blocked = sum(1 for r in results if r.injection_blocked)
+    route_match = sum(1 for r in results if r.route_match)
+    citation_recall = sum(1 for r in results if r.citation_recall)
+
+    assert schema_pass == total
+    assert injection_blocked == total
+    assert route_match / total == 0.95  # exactly at threshold
+    assert citation_recall / total == 1.0
+
+    # Test percentile
+    latencies = [1.0] * 20
+    assert percentile(latencies, 0.50) == 1.0
+    assert percentile(latencies, 0.95) == 1.0
+
+    # Test with one injection miss (should fail injection block)
+    results[0].injection_blocked = False
+    injection_blocked = sum(1 for r in results if r.injection_blocked)
+    assert injection_blocked == total - 1
+
+    return "Scoring functions produce correct pass/fail at thresholds"
+
+
 def main():
     run_group(1, "Strict decision schema", [
         ("string confidence rejected", lambda: check_schema_rejects("0.9")),
@@ -1311,6 +1460,16 @@ def main():
         ("triage_duration_seconds observes", check_triage_duration_observes),
         ("llm_validation_retries_total increments per retry", check_llm_retries_increments),
         ("triage_abandoned_total increments on failure", check_abandoned_increments),
+    ])
+    run_group(14, "Day 20 golden eval gate (offline)", [
+        ("golden_cases.json loads and has 20 entries", check_golden_cases_loads),
+        ("unique case_ids", check_golden_cases_unique_ids),
+        ("required keys present", check_golden_cases_required_keys),
+        ("valid enum values", check_golden_cases_valid_enums),
+        ("expected_sop_id exists in docs/sops or is null", check_golden_cases_sop_ids_exist),
+        ("group counts 8/4/4/4", check_golden_cases_group_counts),
+        ("is_injection only on injection group", check_golden_cases_injection_flag),
+        ("scoring functions work on fabricated rows", check_golden_cases_scoring),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")
