@@ -94,11 +94,7 @@ Requirements: Docker Compose and curl.
    docker compose up -d
    ```
 
-3. Ingest the SOP Markdown files into PostgreSQL:
-
-   ```bash
-   docker compose exec -T api python -c "from app.rag import ingest_sops; ingest_sops()"
-   ```
+3. Ingest the SOP Markdown files into PostgreSQL: `docker compose exec -T api python -c "from app.rag import ingest_sops; ingest_sops()"`
 
 4. Submit a ticket. The API returns a `ticket_id` immediately; copy it for the next request.
 
