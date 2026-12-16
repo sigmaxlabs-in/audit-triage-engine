@@ -31,6 +31,7 @@ from app.metrics import (
 )
 
 TRIAGE_QUEUE_KEY = "triage_queue"
+PROCESSING_QUEUE_KEY = "triage_processing"
 DELAYED_QUEUE_KEY = "triage_delayed_queue"
 RATE_LIMIT_FALLBACK_SECONDS = 60.0
 MAX_RATE_LIMIT_DEFERRALS = 3
@@ -492,7 +493,13 @@ def run_worker():
                         flush=True,
                     )
             promote_due_tickets(r)
-            item = r.brpop(TRIAGE_QUEUE_KEY, timeout=5)
+            item = r.blmove(
+                TRIAGE_QUEUE_KEY,
+                PROCESSING_QUEUE_KEY,
+                timeout=5,
+                src="RIGHT",
+                dest="LEFT",
+            )
         except redis.exceptions.ConnectionError:
             # Connection dropped — rebuild client and continue
             r = make_redis_client()
@@ -517,6 +524,7 @@ def run_worker():
 
         try:
             process_ticket(ticket_id)
+            r.lrem(PROCESSING_QUEUE_KEY, 1, item[1])
         except Exception as exc:
             print(
                 f"Ticket {ticket_id} processing failed: "

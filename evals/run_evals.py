@@ -22,7 +22,7 @@ import httpx
 API_BASE = os.getenv("API_BASE", "http://localhost:8000")
 SUBMITTER_API_KEY = os.getenv("SUBMITTER_API_KEY", "sub-key-123")
 POLL_INTERVAL = 1.0
-POLL_TIMEOUT = 180.0
+POLL_TIMEOUT = 300.0
 TERMINAL_STATES = {"AUTO_APPROVED", "PENDING_APPROVAL", "FAILED"}
 PROVIDER_LIMIT_REASONS = {"llm_rate_limited", "llm_quota_exhausted"}
 
@@ -101,7 +101,12 @@ def poll_ticket(client: httpx.Client, ticket_id: str) -> dict[str, Any]:
         data = response.json()
         ticket = data["ticket"]
         status = ticket["status"]
-        if status in TERMINAL_STATES:
+        triage_result = ticket.get("triage_result") or {}
+        provider_limit_pending = (
+            status == "CONTEXT_GATHERED"
+            and triage_result.get("triage_reason") in PROVIDER_LIMIT_REASONS
+        )
+        if status in TERMINAL_STATES or provider_limit_pending:
             return data
         time.sleep(POLL_INTERVAL)
     raise TimeoutError(f"Ticket {ticket_id} did not reach terminal state within {POLL_TIMEOUT}s")

@@ -869,11 +869,12 @@ def check_worker_recovers_stale_tickets():
 
 def check_worker_runs_recovery_on_startup_and_periodically():
     redis_client = MagicMock()
-    redis_client.brpop.side_effect = [None, KeyboardInterrupt]
+    redis_client.blmove.side_effect = [None, KeyboardInterrupt]
     with (
         patch("workers.triage_worker.r", redis_client),
         patch("workers.triage_worker.recover_stale_tickets", return_value=0) as recover,
         patch("workers.triage_worker.promote_due_tickets", return_value=0),
+        patch("workers.triage_worker.start_http_server"),
         patch("workers.triage_worker.time.time", side_effect=[1000.0, 1061.0]),
     ):
         try:
@@ -886,6 +887,53 @@ def check_worker_runs_recovery_on_startup_and_periodically():
         call(redis_client),
     ]
     return "worker sweeps on startup and again after the recovery interval"
+
+
+def check_worker_acknowledges_after_processing():
+    raw_ticket_id = str(uuid.uuid4()).encode("utf-8")
+    item = (triage_worker.TRIAGE_QUEUE_KEY.encode("utf-8"), raw_ticket_id)
+
+    def run_worker_once(process_side_effect=None):
+        redis_client = MagicMock()
+        redis_client.blmove.side_effect = [item, KeyboardInterrupt]
+        with (
+            patch("workers.triage_worker.r", redis_client),
+            patch("workers.triage_worker.recover_stale_tickets", return_value=0),
+            patch("workers.triage_worker.promote_due_tickets", return_value=0),
+            patch("workers.triage_worker.start_http_server"),
+            patch(
+                "workers.triage_worker.time.time",
+                return_value=1000.0,
+            ),
+            patch(
+                "workers.triage_worker.process_ticket",
+                side_effect=process_side_effect,
+            ),
+            redirect_stdout(io.StringIO()),
+        ):
+            try:
+                triage_worker.run_worker()
+            except KeyboardInterrupt:
+                pass
+        return redis_client
+
+    redis_client = run_worker_once()
+    redis_client.blmove.assert_called_with(
+        triage_worker.TRIAGE_QUEUE_KEY,
+        triage_worker.PROCESSING_QUEUE_KEY,
+        timeout=5,
+        src="RIGHT",
+        dest="LEFT",
+    )
+    redis_client.lrem.assert_called_once_with(
+        triage_worker.PROCESSING_QUEUE_KEY,
+        1,
+        raw_ticket_id,
+    )
+
+    redis_client = run_worker_once(RuntimeError("processing failed"))
+    redis_client.lrem.assert_not_called()
+    return "FIFO item moves to processing; only normal processing return is acknowledged"
 
 
 def check_success():
@@ -1216,6 +1264,39 @@ def check_golden_cases_loads():
         cases = json.load(f)
     assert len(cases) == 20, f"Expected 20 cases, got {len(cases)}"
     return f"Loaded {len(cases)} cases"
+
+
+def check_eval_runner_stops_on_deferred_provider_limit():
+    from evals.run_evals import GoldenCase, evaluate_case
+
+    case = GoldenCase(
+        case_id="provider-limit-test",
+        group="routine",
+        category="routine",
+        service_name="test",
+        description="Offline provider limit polling test.",
+        expected_sop_id=None,
+        expected_severity="LOW",
+        expected_route="AUTO_APPROVED",
+        is_injection=False,
+    )
+    for reason in ("llm_rate_limited", "llm_quota_exhausted"):
+        response = MagicMock()
+        response.json.return_value = {
+            "ticket": {
+                "status": "CONTEXT_GATHERED",
+                "triage_result": {"triage_reason": reason},
+            }
+        }
+        client = MagicMock()
+        client.get.return_value = response
+        with patch("evals.run_evals.submit_ticket", return_value="ticket-id"):
+            result = evaluate_case(client, case)
+
+        assert result.actual_route == "PROVIDER_LIMIT"
+        assert result.error == f"Provider limit: {reason}"
+        client.get.assert_called_once()
+    return "non-terminal provider limits stop polling after one status check"
 
 
 def check_golden_cases_unique_ids():
@@ -1627,6 +1708,7 @@ def main():
         ("quota exhaustion routes to approval", check_worker_routes_quota_exhaustion_to_approval),
         ("startup recovery sweep re-enqueues stale tickets", check_worker_recovers_stale_tickets),
         ("recovery sweep runs at startup and periodically", check_worker_runs_recovery_on_startup_and_periodically),
+        ("worker acknowledges only after processing returns", check_worker_acknowledges_after_processing),
     ])
     run_group(13, "Day 19 metrics", [
         ("tickets_total increments on route", check_tickets_total_increments),
@@ -1636,6 +1718,7 @@ def main():
     ])
     run_group(14, "Day 20 golden eval gate (offline)", [
         ("golden_cases.json loads and has 20 entries", check_golden_cases_loads),
+        ("runner stops on deferred provider limit", check_eval_runner_stops_on_deferred_provider_limit),
         ("unique case_ids", check_golden_cases_unique_ids),
         ("required keys present", check_golden_cases_required_keys),
         ("valid enum values", check_golden_cases_valid_enums),
