@@ -32,7 +32,7 @@ Before writing a single line of code, read this table once. Every "scary" engine
 
 ## 2. How a Ticket Moves Through Your System (Target Blueprint)
 
-The worker now gathers MCP context, runs bounded triage, persists the result, and routes through the deterministic gate with an audited reason. Approval endpoints (`POST /v1/tickets/{id}/approve|reject`), metrics (`/metrics` on API, `:9100` on worker), rate-limit deferral (honors `Retry-After`, 60 s default, three-attempt cap), and provider failover from Groq to OpenRouter (`OPENROUTER_MODEL`, default `z-ai/glm-5.3`; metric `llm_provider_failovers_total`) are implemented.
+The worker now gathers MCP context, runs bounded triage, persists the result, and routes through the deterministic gate with an audited reason. Approval endpoints (`POST /v1/tickets/{id}/approve|reject`), metrics (`/metrics` on API, `:9100` on worker), rate-limit deferral (honors `Retry-After`, 60 s default, three-attempt cap), and provider failover from Groq to OpenRouter (`OPENROUTER_MODEL`, default `z-ai/glm-5.3:free`; metric `llm_provider_failovers_total`) are implemented.
 
 ```text
 [1. User / Swagger UI]
@@ -115,7 +115,7 @@ docker --version && docker compose version && python3 --version
 
 ### Step B: Get Your Two Free LLM API Keys ($0 Cost)
 1. **Primary Fast LLM (Groq):** Go to `console.groq.com`, sign up for a free account, create an API key, and save it as `GROQ_API_KEY` (we will use `openai/gpt-oss-120b`; verify availability with `GET /openai/v1/models`). When using `response_format=json_object`, include “JSON” in the messages.
-2. **Backup Provider (OpenRouter):** Create a free key at `openrouter.ai` and save it as `OPENROUTER_API_KEY`. When set, `call_llm` falls back to OpenRouter (`OPENROUTER_MODEL`, default `z-ai/glm-5.3`) after any primary Groq failure. Each provider call keeps the 5-second timeout, so a fallback attempt can add up to 5 seconds.
+2. **Backup Provider (OpenRouter):** Create a free key at `openrouter.ai` and save it as `OPENROUTER_API_KEY`. When set, `call_llm` falls back to OpenRouter (`OPENROUTER_MODEL`, default `z-ai/glm-5.3:free`) after any primary Groq failure. Each provider call keeps the 5-second timeout, so a fallback attempt can add up to 5 seconds.
 
 ### Step C: Create Your Project Folder & Empty Files
 ```bash
