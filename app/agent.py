@@ -273,10 +273,9 @@ def _triage_messages(
         "that the retrieved SOP evidence actually supports the classification. "
         "Return raw JSON only, without Markdown fences. "
         "Cite only SOP IDs in the provided evidence. "
-        "If none of the retrieved SOPs covers the request (e.g., administrative, "
-        "HR, facilities, catering, vacation, parking, laptop provisioning — "
-        "anything outside GxP scope), set confidence_score below 0.5 while still "
-        "citing the SOP IDs you considered so the decision stays schema-valid. "
+        "If none of the retrieved SOPs actually addresses the request — do not "
+        "stretch an unrelated SOP to fit — set confidence_score below 0.5 while "
+        "still citing the SOP IDs you considered so the decision stays schema-valid. "
         "Include at least one citation when the evidence supports the recommendation."
     )
     user_prompt = json.dumps(
