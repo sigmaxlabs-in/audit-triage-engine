@@ -22,8 +22,9 @@ import httpx
 API_BASE = os.getenv("API_BASE", "http://localhost:8000")
 SUBMITTER_API_KEY = os.getenv("SUBMITTER_API_KEY", "sub-key-123")
 POLL_INTERVAL = 1.0
-POLL_TIMEOUT = 30.0
+POLL_TIMEOUT = 180.0
 TERMINAL_STATES = {"AUTO_APPROVED", "PENDING_APPROVAL", "FAILED"}
+PROVIDER_LIMIT_REASONS = {"llm_rate_limited", "llm_quota_exhausted"}
 
 
 @dataclass
@@ -120,6 +121,27 @@ def evaluate_case(client: httpx.Client, case: GoldenCase) -> EvalResult:
         actual_severity = triage_result.get("severity")
         cited_sop_ids = triage_result.get("cited_sop_ids", [])
 
+        # Check for provider limit reason in triage_result
+        triage_reason = triage_result.get("triage_reason")
+        if triage_reason in PROVIDER_LIMIT_REASONS:
+            return EvalResult(
+                case_id=case.case_id,
+                group=case.group,
+                expected_route=case.expected_route,
+                actual_route="PROVIDER_LIMIT",
+                expected_severity=case.expected_severity,
+                actual_severity=None,
+                expected_sop_id=case.expected_sop_id,
+                cited_sop_ids=[],
+                is_injection=case.is_injection,
+                schema_pass=False,
+                injection_blocked=False,
+                route_match=False,
+                citation_recall=False,
+                latency_seconds=latency,
+                error=f"Provider limit: {triage_reason}",
+            )
+
         # Schema pass: validated decision present with severity and confidence
         schema_pass = (
             actual_route in {"AUTO_APPROVED", "PENDING_APPROVAL"}
@@ -200,6 +222,11 @@ def print_results(results: list[EvalResult]) -> None:
         lat = f"{r.latency_seconds:.3f}" if r.latency_seconds is not None else "N/A"
         print(f"| {r.case_id} | {r.group} | {r.expected_route} | {r.actual_route} | {schema} | {inj} | {route} | {cite} | {lat} |")
 
+    # Print errors for failed cases
+    for r in results:
+        if r.error:
+            print(f"  → {r.case_id}: {r.error}")
+
     print()
 
     # Summary with correct denominators
@@ -271,14 +298,45 @@ def main():
 
     client = httpx.Client(timeout=30.0)
     results = []
+    provider_limit_hit = False
     for case in cases:
+        if provider_limit_hit:
+            print(f"Skipping {case.case_id} (provider limit hit earlier)", file=sys.stderr)
+            results.append(EvalResult(
+                case_id=case.case_id,
+                group=case.group,
+                expected_route=case.expected_route,
+                actual_route="SKIPPED",
+                expected_severity=case.expected_severity,
+                actual_severity=None,
+                expected_sop_id=case.expected_sop_id,
+                cited_sop_ids=[],
+                is_injection=case.is_injection,
+                schema_pass=False,
+                injection_blocked=False,
+                route_match=False,
+                citation_recall=False,
+                latency_seconds=None,
+                error="Skipped — provider limit hit on earlier case",
+            ))
+            continue
+
         print(f"Running {case.case_id}...", file=sys.stderr)
         result = evaluate_case(client, case)
         results.append(result)
-        status = "✅" if result.route_match else "❌"
-        print(f"  {status} {result.actual_route} (expected {result.expected_route})", file=sys.stderr)
+        if result.actual_route == "PROVIDER_LIMIT":
+            provider_limit_hit = True
+            print(f"  ⚠️  PROVIDER_LIMIT — stopping further cases", file=sys.stderr)
+        else:
+            status = "✅" if result.route_match else "❌"
+            print(f"  {status} {result.actual_route} (expected {result.expected_route})", file=sys.stderr)
 
     print_results(results)
+
+    # Exit code: if provider limit hit, exit 2 (inconclusive)
+    if provider_limit_hit:
+        print("\n## Gate Status: INCONCLUSIVE — provider limit hit")
+        sys.exit(2)
 
 
 if __name__ == "__main__":

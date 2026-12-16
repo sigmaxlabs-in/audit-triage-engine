@@ -26,7 +26,7 @@ Before writing a single line of code, read this table once. Every "scary" engine
 | **Finite State Machine (FSM)** | **Board game with strict arrows** | Forces every ticket along legal paths (`RECEIVED -> CONTEXT_GATHERED -> TRIAGED -> PENDING_APPROVAL/AUTO_APPROVED`). The AI cannot jump straight to `EXECUTED`. |
 | **Human-in-the-Loop (HITL, planned)** | **Manager override key** | Approval routing and the approval endpoint are planned; high-risk tickets do not yet pause for an approver. |
 | **Prometheus (`GET /metrics`)** | **Car dashboard gauges** | Implemented: `tickets_total`, `triage_duration_seconds`, `llm_validation_retries_total`, `triage_abandoned_total`. Worker exposes `:9100`, API exposes `:8000/metrics`. |
-| **Golden Eval Gate** | **Final driving test** | Implemented: 20-case suite (`evals/golden_cases.json`), runner (`evals/run_evals.py`), offline checks (`scripts/check_triage.py` Group 14). Baseline 2026-12-15: 19/20 HITL (95%), 4/4 injection block, 20/20 schema, 15/16 citation recall. All gates pass. |
+| **Golden Eval Gate** | **Final driving test** | Implemented: 20-case suite (`evals/golden_cases.json`), runner (`evals/run_evals.py`), offline checks (`scripts/check_triage.py` Group 14). Last **verified** pass: `run_report_4.md` (19/20 HITL 95%, 4/4 injection, 20/20 schema, 16/16 citation). One out_of_scope case auto-approved (residual risk documented). |
 
 ---
 
