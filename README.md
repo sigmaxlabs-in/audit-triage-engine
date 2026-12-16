@@ -60,9 +60,15 @@ The diagram is retained from the handbook as a target blueprint. Its `FastMCP` l
 | Context audit trail | `PROCESSING → CONTEXT_GATHERED`, including cited SOP IDs and separate duplicate sample/total counts | `docker compose exec -T db psql -U postgres -d triage -c "SELECT from_state, to_state, actor, details FROM audit_events WHERE to_state='CONTEXT_GATHERED' ORDER BY seq DESC LIMIT 1;"` |
 | Audit event ordering | Identity-backed monotonic `seq`; insert path can be checked in a rolled-back transaction | `docker compose exec -T db psql -U postgres -d triage -c "BEGIN; INSERT INTO audit_events (event_id, ticket_id, from_state, to_state, actor, details) VALUES (gen_random_uuid(), NULL, 'PROBE', 'PROBE', 'probe', '{}'::jsonb) RETURNING seq; ROLLBACK;"` |
 | Burst intake latency | p50 37.3 ms, max 47.2 ms (n=15, `evals/burst_report.md`); max < 100 ms ⇒ p95 < 100 ms without extrapolation | `docker compose exec -T api python scripts/burst_test.py` |
+| CI offline gate | Python 3.12 · `scripts/check_triage.py` · 15/15 groups · proven to fail the build (commit `2e36aa7`, reverted `835e975`) | GitHub Actions tab |
 
 The measured results above are from the current local dataset and test script; they are not a guarantee of production performance or quality on other data.
 The API runs `init_db()` during startup; it performs schema/migration writes and is separate from this rolled-back reproduction command.
+
+### CI offline gate
+
+CI runs the offline gate on every push and fails the build on error; merge blocking is not enforced (branch protection not enabled). CI runs no secrets and makes no provider calls — the golden eval gate is deliberately excluded because it needs a live API key and quota; it is invoked manually (`evals/run_evals.py`). CI caught a hardcoded `/app` path in the golden-case checks that every local container run masked (fixed in `02acbbb`).
+Caching was evaluated and deliberately not added: the measured run is ~21 s, so caching pip and the fastembed model would save ~10 s at the cost of workflow YAML maintenance.
 
 ### Day 16 live-provider measurements
 
