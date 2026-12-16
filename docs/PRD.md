@@ -32,7 +32,7 @@ Before writing a single line of code, read this table once. Every "scary" engine
 
 ## 2. How a Ticket Moves Through Your System (Target Blueprint)
 
-The worker now gathers MCP context, runs bounded triage, persists the result, and routes through the deterministic gate with an audited reason. Approval endpoints (`POST /v1/tickets/{id}/approve|reject`), metrics (`/metrics` on API, `:9100` on worker), and provider failover (60s deferral, 3-attempt cap) are implemented.
+The worker now gathers MCP context, runs bounded triage, persists the result, and routes through the deterministic gate with an audited reason. Approval endpoints (`POST /v1/tickets/{id}/approve|reject`), metrics (`/metrics` on API, `:9100` on worker), and rate-limit deferral (honors `Retry-After`, 60 s default, three-attempt cap) are implemented; provider failover to OpenRouter is deferred.
 
 ```text
 [1. User / Swagger UI]

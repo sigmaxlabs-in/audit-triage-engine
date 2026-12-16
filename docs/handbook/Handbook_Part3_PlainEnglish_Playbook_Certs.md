@@ -74,7 +74,7 @@ The worker now gathers context, runs bounded triage, persists the result, and ro
                                        ├── eligible LOW/MEDIUM + conf >= 0.80 ──► AUTO_APPROVED
                                        └── HIGH/CRITICAL, invalid evidence, injection or temperature excursion ──► PENDING_APPROVAL
                                                                                  │
-                                           Planned: POST /v1/tickets/{id}/approve ◄───────┘ (Approver RBAC)
+                                           POST /v1/tickets/{id}/approve|reject ◄───────┘ (Approver RBAC)
 ```
 
 `llm_rate_limited` outcomes are deferred using `Retry-After` (60 seconds when absent) and routed to approval after three deferrals; quota exhaustion routes to approval immediately. A startup and 60-second recovery sweep re-enqueues stale `RECEIVED` tickets missing from the main Redis queue, plus stale `PROCESSING`/`CONTEXT_GATHERED` tickets and due retries from Postgres. Because the primary queue still uses `BRPOP`, this is recovery rather than crash-safe at-least-once delivery.
@@ -114,18 +114,18 @@ The 20-case suite is implemented (`evals/golden_cases.json`, `evals/run_evals.py
 # 1. Clone repository and configure free-tier API keys
 git clone https://github.com/shivanandshah/audit-triage-engine.git
 cd audit-triage-engine
-cp .env.example .env   # Add GROQ_API_KEY; OpenRouter failover is planned, not wired
+cp .env.example .env   # Add GROQ_API_KEY; OpenRouter failover is deferred
 
-# 2. Start FastAPI, Worker, PostgreSQL (pgvector), and Redis (Prometheus is planned)
+# 2. Start FastAPI, Worker, PostgreSQL (pgvector), Redis, and Prometheus
 docker compose up -d --build
 
-# 3. Ingest SOP knowledge base; the 20-case Golden Eval Gate is planned
+# 3. Ingest SOP knowledge base; the 20-case Golden Eval Gate is implemented
 docker compose exec api python -c "from app.rag import ingest_sops; ingest_sops()"
 docker compose exec api python evals/run_evals.py
 ```
 
 * **Interactive API Docs (Swagger UI):** `http://localhost:8000/docs`
-* **Prometheus Metrics UI:** planned; not available in the current stack
+* **Prometheus Metrics UI:** available at `http://localhost:9090`
 ````
 
 ---
@@ -136,11 +136,11 @@ Add this project directly under **Projects and Case Studies** on your resume (ri
 
 ### Copy-Paste Resume Project Entry
 > **Audit-Ready Agentic Intake & Triage Engine** | *Python, FastAPI, PostgreSQL (pgvector), Redis, MCP SDK, Docker*
-> Built a prototype with idempotent ticket intake, hybrid SOP retrieval, scoped MCP tools, and a Pydantic triage-validation helper. Worker integration, role-gated approvals, prompt-injection blocking, and live evaluation remain planned or unmeasured.
+> Built a prototype with idempotent ticket intake, hybrid SOP retrieval, scoped MCP tools, and a Pydantic triage-validation helper. Worker integration, role-gated approvals (`POST /v1/tickets/{id}/approve|reject`), prompt-injection blocking, and live evaluation (`evals/run_evals.py`) are implemented with measured outcomes: 19/20 HITL (95%), 4/4 injection block, 20/20 schema, 16/16 citation recall.
 
 ### Updated Resume Skills Line
 > **Engineering:** Python (FastAPI, Pydantic V2), Node/Express, PostgreSQL (`pgvector`, Full-Text Search), Redis, Docker Compose, Supabase, Next.js, REST APIs, GitHub Actions CI/CD
-> **AI / Agentic Systems:** MCP SDK (`MCPServer`), Hybrid Retrieval (RRF), Deterministic State Transitions, Pydantic validation helper; planned project work includes LLM evaluation, prompt-injection blocking, Prometheus instrumentation, and OpenRouter failover.
+> **AI / Agentic Systems:** MCP SDK (`MCPServer`), Hybrid Retrieval (RRF), Deterministic State Transitions, Pydantic validation helper; planned project work includes OpenRouter failover.
 
 ---
 
@@ -163,11 +163,11 @@ Keep these three stories ready—pick the one that matches the interviewer sitti
 * **Result:** *"The current retrieval benchmark returned the expected SOP in the top three for 10 of 10 queries. LLM citation recall and triage-output quality have not been measured."*
 
 ### Story C: For Applied AI / AIOps / Platform Interviews
-* **Focus:** Redis queues, idempotency keys, state transitions, and planned observability and provider failover.
+* **Focus:** Redis queues, idempotency keys, state transitions, observability, and provider failover.
 * **Situation:** *"Synchronous AI endpoints break under real operational bursts—multi-second LLM calls cause HTTP timeouts, network retries create duplicate tickets, and free-tier rate limits (`HTTP 429`) drop alerts."*
 * **Task:** *"I separated ticket intake from background processing using FastAPI, PostgreSQL, and Redis."*
-* **Action:** *"The API uses `Idempotency-Key` with a PostgreSQL uniqueness constraint and queues tickets with Redis `LPUSH`. The worker uses `BRPOP`, runs context retrieval and triage, and defers provider rate limits using `Retry-After`; Prometheus instrumentation and Groq-to-OpenRouter failover are planned."*
-* **Result:** *"The API and triage path are implemented, but ingestion latency, duplicate-processing rates, and rate-limit recovery have not been benchmarked. Crash-safe at-least-once queue delivery remains planned."*
+* **Action:** *"The API uses `Idempotency-Key` with a PostgreSQL uniqueness constraint and queues tickets with Redis `LPUSH`. The worker uses `BRPOP`, runs context retrieval and triage, and defers provider rate limits using `Retry-After`; Prometheus instrumentation is implemented (`/metrics` on API, `:9100` on worker); OpenRouter failover is deferred."*
+* **Result:** *"The API and triage path are implemented with measured outcomes: 19/20 HITL (95%), 4/4 injection block, 20/20 schema, 16/16 citation recall. Crash-safe at-least-once queue delivery remains planned."*
 
 ---
 

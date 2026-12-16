@@ -14,7 +14,7 @@ Before writing a single line of code, read this table once. Every "scary" engine
 
 | Technical Term | Everyday Analogy | What It Actually Does in Our Project |
 | :--- | :--- | :--- |
-| **Docker & Docker Compose** | **Pre-packed lunchboxes** | Runs the Python app, Postgres database, and Redis queue; a Prometheus monitor is planned. |
+| **Docker & Docker Compose** | **Pre-packed lunchboxes** | Runs the Python app, Postgres database, Redis queue, and Prometheus monitor. |
 | **REST API (FastAPI)** | **Restaurant waiter** | Takes incoming ticket orders (`POST /v1/tickets`), checks if the order makes sense, hands it to the kitchen, and gives the customer a receipt ID immediately. |
 | **Pydantic V2** | **Strict form inspector** | Checks that incoming tickets—and outgoing AI decisions—have the exact fields and data types required (no missing fields or made-up severity levels). |
 | **PostgreSQL (`tickets` table)** | **Live order board** | Stores every ticket's current status (`RECEIVED`, `PENDING_APPROVAL`, `EXECUTED`) and final AI triage result. |
@@ -26,13 +26,13 @@ Before writing a single line of code, read this table once. Every "scary" engine
 | **Finite State Machine (FSM)** | **Board game with strict arrows** | Forces every ticket along legal paths (`RECEIVED -> CONTEXT_GATHERED -> TRIAGED -> PENDING_APPROVAL/AUTO_APPROVED`). The AI cannot jump straight to `EXECUTED`. |
 | **Human-in-the-Loop (HITL)** | **Manager override key** | Approval routing implemented; `POST /v1/tickets/{id}/approve|reject` with `require_approver` role, audit trail, and 403/404/409/422 guards. High-risk tickets route to `PENDING_APPROVAL` for human review. |
 | **Prometheus (`GET /metrics`)** | **Car dashboard gauges** | Implemented: `tickets_total`, `triage_duration_seconds`, `llm_validation_retries_total`, `triage_abandoned_total`. Worker exposes `:9100`, API exposes `:8000/metrics`. |
-| **Golden Eval Gate** | **Final driving test** | Implemented: 20-case suite (`evals/golden_cases.json`), runner (`evals/run_evals.py`), offline checks (`scripts/check_triage.py` Group 14). Baseline 2026-12-15: 19/20 HITL (95%), 4/4 injection block, 20/20 schema, 15/16 citation recall. All gates pass. |
+| **Golden Eval Gate** | **Final driving test** | Implemented: 20-case suite (`evals/golden_cases.json`), runner (`evals/run_evals.py`), offline checks (`scripts/check_triage.py` Group 14). Last verified run (`run_report_4.md`, 2026-12-16): 19/20 HITL (95%), 4/4 injection, 20/20 schema, 16/16 citation — all gates pass. Baseline (`baseline_report.md`): 16/20 HITL (80%). |
 
 ---
 
 ## 2. How a Ticket Moves Through Your System (Target Blueprint)
 
-The worker now gathers MCP context, runs bounded triage, persists the result, and routes through the deterministic gate with an audited reason. Approval endpoints (`POST /v1/tickets/{id}/approve|reject`), metrics (`/metrics` on API, `:9100` on worker), and provider failover (60s deferral, 3-attempt cap) are implemented.
+The worker now gathers MCP context, runs bounded triage, persists the result, and routes through the deterministic gate with an audited reason. Approval endpoints (`POST /v1/tickets/{id}/approve|reject`), metrics (`/metrics` on API, `:9100` on worker), and rate-limit deferral (honors `Retry-After`, 60 s default, three-attempt cap) are implemented; provider failover to OpenRouter is deferred.
 
 ```text
 [1. User / Swagger UI]
@@ -59,10 +59,10 @@ The worker now gathers MCP context, runs bounded triage, persists the result, an
               ├── eligible LOW/MEDIUM + confidence >= 0.80 ──► `AUTO_APPROVED`
               └── HIGH/CRITICAL, invalid evidence, injection or temperature excursion ──► `PENDING_APPROVAL`
                                                                             │
-                                     Planned `/approve` endpoint ◄────────────┘ (Approver Key)
+                                     `POST /v1/tickets/{id}/approve|reject` ◄────────────┘ (Approver Key)
                                             │
                                             ▼
-                                       `EXECUTED`
+                                       `EXECUTED` / `REJECTED`
 ```
 
 `llm_rate_limited` outcomes are deferred using `Retry-After` (60 seconds when absent), with approval after three deferrals; quota exhaustion is routed to approval immediately. A startup and 60-second recovery sweep re-enqueues stale `RECEIVED` tickets missing from the main Redis queue, plus stale `PROCESSING`/`CONTEXT_GATHERED` tickets and due retries from Postgres. The primary queue still uses `BRPOP`, so this is recovery rather than crash-safe at-least-once delivery.
