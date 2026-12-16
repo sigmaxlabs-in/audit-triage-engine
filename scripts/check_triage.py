@@ -1195,17 +1195,18 @@ def check_measurement_stops_after_provider_limit():
     return "rate limit and quota outcomes stop further provider calls"
 
 
-def _golden_cases_path():
-    # Works both in container (/app) and on host
+def _project_root():
+    # Works in the container (/app), on host, and in CI checkouts
     import os
-    base = os.getenv("PROJECT_ROOT", "/app")
-    return os.path.join(base, "evals", "golden_cases.json")
+    return os.getenv("PROJECT_ROOT") or str(Path(__file__).resolve().parents[1])
+
+
+def _golden_cases_path():
+    return os.path.join(_project_root(), "evals", "golden_cases.json")
 
 
 def _golden_sops_dir():
-    import os
-    base = os.getenv("PROJECT_ROOT", "/app")
-    return os.path.join(base, "docs", "sops")
+    return os.path.join(_project_root(), "docs", "sops")
 
 
 def check_golden_cases_loads():
