@@ -20,8 +20,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.agent import (
     LLM_API_URL,
+    LLM_TIMEOUT_SECONDS,
     OPENROUTER_API_URL,
     OPENROUTER_MODEL,
+    OPENROUTER_TIMEOUT_SECONDS,
     LLMConfigurationError,
     LLMTransportError,
     RoutingOutcome,
@@ -467,6 +469,8 @@ def check_openrouter_fallback_after_primary_rate_limit():
     )
     assert fallback_call.kwargs["json"]["model"] == OPENROUTER_MODEL
     assert fallback_call.kwargs["json"]["temperature"] == 0
+    assert primary_call.kwargs["timeout"] == LLM_TIMEOUT_SECONDS
+    assert fallback_call.kwargs["timeout"] == OPENROUTER_TIMEOUT_SECONDS
     failovers_after = (
         REGISTRY.get_sample_value("llm_provider_failovers_total") or 0.0
     )

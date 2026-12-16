@@ -27,7 +27,8 @@ MCP_TOOL_TIMEOUT_SECONDS = 2.0
 LLM_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 LLM_MODEL = "openai/gpt-oss-120b"
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
-OPENROUTER_MODEL = "z-ai/glm-5.3:free"
+OPENROUTER_MODEL = "openrouter/free"
+OPENROUTER_TIMEOUT_SECONDS = 20.0
 LLM_TIMEOUT_SECONDS = 5.0
 LLM_MAX_ATTEMPTS = 3
 LLM_RETRY_BACKOFF_SECONDS = 0.25
@@ -156,6 +157,7 @@ def _post_chat_completion(
     api_url: str,
     api_key: str,
     model: str,
+    timeout: float = LLM_TIMEOUT_SECONDS,
 ) -> str:
     """Send one chat request to a single OpenAI-compatible provider."""
     try:
@@ -168,7 +170,7 @@ def _post_chat_completion(
                 "messages": messages,
                 "response_format": {"type": "json_object"},
             },
-            timeout=LLM_TIMEOUT_SECONDS,
+            timeout=timeout,
         )
     except httpx.TimeoutException as exc:
         raise LLMTransportError(
@@ -257,7 +259,11 @@ def call_llm(messages: list[dict[str, str]]) -> str:
         llm_provider_failovers_total.inc()
         try:
             return _post_chat_completion(
-                messages, OPENROUTER_API_URL, fallback_key, fallback_model
+                messages,
+                OPENROUTER_API_URL,
+                fallback_key,
+                fallback_model,
+                timeout=OPENROUTER_TIMEOUT_SECONDS,
             )
         except LLMTransportError as fallback_exc:
             raise LLMTransportError(
