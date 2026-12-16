@@ -146,6 +146,7 @@ Requirements: Docker Compose and curl.
 - **One MCP session for three calls:** avoids spawning and initializing a subprocess for each context tool.
 - **Bounded, visible failures:** MCP calls have a timeout; failed tools are captured in `tool_errors`, allowing callers to handle incomplete context rather than losing all successful results.
 - **Transaction ownership:** `log_audit_event` inserts but does not commit; the calling operation controls the transaction boundary.
+- **PII masking at the LLM boundary:** `run_triage_with_retries` masks copies of the ticket and context before the outbound LLM payload is built; the original ticket and context are untouched (the worker still needs the raw description for routing). Masking counts are merged onto `TriageOutcome.masked` and copied into `triage_data["pii_masked"]` by the worker. Masking runs regardless of outcome, so a ticket that never reached the provider still reports its would-be mask counts.
 
 ## Deliberately not implemented yet
 

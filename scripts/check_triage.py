@@ -1016,11 +1016,12 @@ def check_worker_acknowledges_after_processing():
 
 def check_run_triage_masks_outbound_payload():
     ticket = {
-        "description": "Cold storage reached 9C for 40 minutes with product inside.",
+        "description": "Cold storage reached 9C for 40 minutes with product inside; Batch 4471, SOP-202 applies; badge EMP-4471.",
         "service_name": "cold-storage",
     }
     context = {
         "sop_matches": [{"sop_id": "SOP-101", "text": "mail ops@acme.com"}],
+        "reporter": "Dana Whitfield",
     }
     original_ticket = copy.deepcopy(ticket)
     original_context = copy.deepcopy(context)
@@ -1030,17 +1031,33 @@ def check_run_triage_masks_outbound_payload():
         received.append(messages)
         return valid_response()
 
-    outcome = run_triage_with_retries(
-        ticket, context, llm_call=stub
-    )
+    out = io.StringIO()
+    err = io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        outcome = run_triage_with_retries(
+            ticket, context, llm_call=stub
+        )
     assert outcome.reason == "ok"
-    assert outcome.masked == {"emails": 1, "employee_ids": 0, "names": 0}
+    assert outcome.masked == {"emails": 1, "employee_ids": 1, "names": 1}
     assert ticket == original_ticket
     assert context == original_context
     serialized = json.dumps(received[0])
-    assert "ops@acme.com" not in serialized
-    assert "Cold storage reached 9C" in serialized
-    return "raw email absent from stub messages; counts merged; inputs unmutated"
+    for raw in (
+        "ops@acme.com",
+        "Dana Whitfield",
+        "EMP-4471",
+    ):
+        assert raw not in serialized
+    assert "SOP-202" in serialized
+    assert "Batch 4471" in serialized
+    logs = out.getvalue() + err.getvalue()
+    for raw in (
+        "ops@acme.com",
+        "Dana Whitfield",
+        "EMP-4471",
+    ):
+        assert raw not in logs
+    return "raw email, employee id, and name absent from messages and logs; operational text survives; counts merged"
 
 
 def check_success():
