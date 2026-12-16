@@ -792,7 +792,7 @@ def check_worker_recovers_stale_tickets():
     ticket_ids = [uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4()]
     recent_processing_id = uuid.uuid4()
     future_retry_id = uuid.uuid4()
-    queued_received_id = uuid.uuid4()
+    queued_processing_id = uuid.uuid4()
     conn = MagicMock()
     conn.cursor.return_value.__enter__.return_value.fetchall.return_value = [
         {
@@ -823,8 +823,8 @@ def check_worker_recovers_stale_tickets():
             "last_activity": now - timedelta(minutes=10),
         },
         {
-            "id": queued_received_id,
-            "status": "RECEIVED",
+            "id": queued_processing_id,
+            "status": "PROCESSING",
             "triage_result": None,
             "last_activity": now - timedelta(minutes=10),
         },
@@ -845,15 +845,36 @@ def check_worker_recovers_stale_tickets():
         },
     ]
     redis_client = MagicMock()
-    redis_client.lpos.side_effect = [None, b"already-in-queue"]
+    redis_client.lpos.side_effect = [
+        None,
+        None,
+        None,
+        None,
+        b"already-in-queue",
+    ]
 
     with patch("workers.triage_worker.get_conn", return_value=conn):
         recovered = triage_worker.recover_stale_tickets(redis_client, now=now)
 
     assert recovered == 4
+    assert redis_client.lpos.call_args_list == [
+        call("triage_queue", str(ticket_id))
+        for ticket_id in [*ticket_ids, queued_processing_id]
+    ]
+    assert redis_client.lrem.call_args_list == [
+        call("triage_processing", 1, str(ticket_id))
+        for ticket_id in ticket_ids
+    ]
     assert redis_client.lpush.call_args_list == [
         call("triage_queue", str(ticket_id)) for ticket_id in ticket_ids
     ]
+    lrem_index = redis_client.mock_calls.index(
+        call.lrem("triage_processing", 1, str(ticket_ids[0]))
+    )
+    lpush_index = redis_client.mock_calls.index(
+        call.lpush("triage_queue", str(ticket_ids[0]))
+    )
+    assert lrem_index < lpush_index
     query = (
         conn.cursor.return_value.__enter__.return_value.execute.call_args.args
     )[0]

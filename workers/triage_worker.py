@@ -337,12 +337,10 @@ def recover_stale_tickets(
             continue
 
         ticket_id = str(ticket["id"])
-        if (
-            ticket["status"] == "RECEIVED"
-            and redis_client.lpos(TRIAGE_QUEUE_KEY, ticket_id) is not None
-        ):
+        if redis_client.lpos(TRIAGE_QUEUE_KEY, ticket_id) is not None:
             continue
         redis_client.zrem(DELAYED_QUEUE_KEY, ticket_id)
+        redis_client.lrem(PROCESSING_QUEUE_KEY, 1, ticket_id)
         redis_client.lpush(TRIAGE_QUEUE_KEY, ticket_id)
         recovered += 1
 
