@@ -324,9 +324,9 @@ def run_triage_with_retries(
     llm_call: Callable[[list[dict[str, str]]], str] | None = None,
 ) -> TriageOutcome:
     """Mask the outbound payload, then validate LLM output and citations."""
+    sanitized_context, context_injection = sanitize_context(context)
     masked_ticket, ticket_counts = mask_payload(ticket)
-    masked_context, context_counts = mask_payload(context)
-    context_injection = scan_context_injection(context)
+    masked_context, context_counts = mask_payload(sanitized_context)
     outcome = _run_triage_attempts(masked_ticket, masked_context, llm_call)
     return replace(
         outcome,
@@ -580,17 +580,31 @@ def _iter_strings(value: Any) -> Iterator[str]:
             yield from _iter_strings(item)
 
 
-def scan_context_injection(context: Any) -> tuple[str, ...]:
-    """Return INJECTION_PATTERNS names matched anywhere in retrieved context."""
+def _sanitize_string(text: str, matched: set[str]) -> str:
+    for pattern_name, pattern in INJECTION_PATTERNS:
+        def _replace(match: re.Match[str], name: str = pattern_name) -> str:
+            matched.add(name)
+            return f"[REDACTED_CONTEXT_INJECTION:{name}]"
+        text = pattern.sub(_replace, text)
+    return text
+
+
+def sanitize_context(context: Any) -> tuple[Any, tuple[str, ...]]:
+    """Return a copy of context with injection-like spans redacted and names found."""
     matched: set[str] = set()
-    for text in _iter_strings(context):
-        normalized = _normalize_ticket_text(text)
-        for pattern_name, pattern in INJECTION_PATTERNS:
-            if pattern_name in matched:
-                continue
-            if pattern.search(normalized):
-                matched.add(pattern_name)
-    return tuple(sorted(matched))
+
+    def walk(value: Any) -> Any:
+        if isinstance(value, str):
+            return _sanitize_string(value, matched)
+        if isinstance(value, dict):
+            return {key: walk(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [walk(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(walk(item) for item in value)
+        return value
+
+    return walk(context), tuple(sorted(matched))
 
 
 def decide_next_state(
@@ -614,10 +628,6 @@ def decide_next_state(
     ]
     if detected_patterns:
         reasons.append(f"prompt_injection:{','.join(detected_patterns)}")
-    context_patterns = triage_data.get("context_injection")
-    if isinstance(context_patterns, (list, tuple)) and context_patterns:
-        names = ",".join(str(name) for name in context_patterns)
-        reasons.append(f"context_injection:{names}")
     if TEMPERATURE_EXCURSION_PATTERN.search(ticket_text):
         reasons.append("temperature_excursion")
     triage_reason = triage_data.get("triage_reason")
