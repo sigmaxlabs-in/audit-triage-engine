@@ -159,6 +159,7 @@ These are roadmap items, not capabilities claimed by the current implementation.
 
 - **Out-of-scope confidence is model-reported.** The deterministic gate only reacts to the `confidence_score` number; if the model still returns ≥0.80 on an out-of-scope ticket, it will auto-approve. The 19/20 HITL baseline shows this is rare but possible. Long-term fix: an explicit `in_scope: bool` field in `TriageDecision` or a retrieval relevance signal.
 - **Citation recall depends on retrieval.** `injection-1` missed its expected SOP-104 (cosine 0.715) because SOP-202 scored 0.718 — a near-tie. This is a retrieval ranking edge case, not a schema failure.
+- **Worker crashes have no liveness alert.** A crash leaves the container exited and `triage_abandoned_total` never fires (no ticket fails, they simply wait); detection currently requires checking `docker compose ps` or the logs. The compose file sets `restart: unless-stopped` on the worker, but this environment's Docker daemon did not honor it in the crash test.
 - **Provider rate limit (100 req/day)** limits live evaluation throughput. The golden gate passes offline; live runs are constrained by the Groq free tier.
 - **Approval attribution is role-level, not person-level.** The shared approver API key cannot identify which human approved; real compliance needs an identity (user ID, SSO subject) in the audit row.
 - **Burst-test fixtures consume quota.** `service_name='burst-test'` tickets are load-test fixtures; filter them out of any analytics, and they consume quota when the worker drains them.
