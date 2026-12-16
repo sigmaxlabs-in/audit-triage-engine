@@ -52,7 +52,7 @@ This prototype is designed to run locally via Docker Compose; live LLM provider 
 
 ## 2. End-to-End Architecture
 
-The worker now gathers context, runs bounded triage, persists the result, and routes through the deterministic gate with a reason in the audit history. Approval endpoints, metrics, and provider failover remain unimplemented.
+The worker now gathers context, runs bounded triage, persists the result, and routes through the deterministic gate with a reason in the audit history. Approval endpoints, metrics, and provider failover (Groq primary, OpenRouter fallback) are implemented.
 
 ```text
 [Client / curl / Swagger UI]
@@ -115,7 +115,7 @@ The 20-case suite is implemented (`evals/golden_cases.json`, `evals/run_evals.py
 # 1. Clone repository and configure free-tier API keys
 git clone https://github.com/shivanandshah/audit-triage-engine.git
 cd audit-triage-engine
-cp .env.example .env   # Add GROQ_API_KEY; OpenRouter failover is deferred
+cp .env.example .env   # Add GROQ_API_KEY and OPENROUTER_API_KEY
 
 # 2. Start FastAPI, Worker, PostgreSQL (pgvector), Redis, and Prometheus
 docker compose up -d --build
@@ -141,7 +141,7 @@ Add this project directly under **Projects and Case Studies** on your resume (ri
 
 ### Updated Resume Skills Line
 > **Engineering:** Python (FastAPI, Pydantic V2), Node/Express, PostgreSQL (`pgvector`, Full-Text Search), Redis, Docker Compose, Supabase, Next.js, REST APIs, GitHub Actions CI/CD
-> **AI / Agentic Systems:** MCP SDK (`MCPServer`), Hybrid Retrieval (RRF), Deterministic State Transitions, Pydantic validation helper; planned project work includes OpenRouter failover.
+> **AI / Agentic Systems:** MCP SDK (`MCPServer`), Hybrid Retrieval (RRF), Deterministic State Transitions, Pydantic validation helper, provider failover (Groq -> OpenRouter).
 
 ---
 
@@ -167,7 +167,7 @@ Keep these three stories ready—pick the one that matches the interviewer sitti
 * **Focus:** Redis queues, idempotency keys, state transitions, observability, and provider failover.
 * **Situation:** *"Synchronous AI endpoints break under real operational bursts—multi-second LLM calls cause HTTP timeouts, network retries create duplicate tickets, and free-tier rate limits (`HTTP 429`) drop alerts."*
 * **Task:** *"I separated ticket intake from background processing using FastAPI, PostgreSQL, and Redis."*
-* **Action:** *"The API uses `Idempotency-Key` with a PostgreSQL uniqueness constraint and queues tickets with Redis `LPUSH`. The worker uses `BLMOVE` to move IDs from `triage_queue` to `triage_processing`, runs context retrieval and triage, and `LREM`s only after `process_ticket` returns; provider rate limits are deferred using `Retry-After`. Prometheus instrumentation is implemented (`/metrics` on API, `:9100` on worker); OpenRouter failover is deferred."*
+* **Action:** *"The API uses `Idempotency-Key` with a PostgreSQL uniqueness constraint and queues tickets with Redis `LPUSH`. The worker uses `BLMOVE` to move IDs from `triage_queue` to `triage_processing`, runs context retrieval and triage, and `LREM`s only after `process_ticket` returns; provider rate limits are deferred using `Retry-After`. Prometheus instrumentation is implemented (`/metrics` on API, `:9100` on worker); any primary provider failure falls back once to OpenRouter (`llm_provider_failovers_total` counts it)."*
 * **Result:** *"The API and triage path are implemented with measured outcomes: 19/20 HITL (95%), 4/4 injection block, 20/20 schema, 16/16 citation recall. Queue delivery is at-least-once, with recovery after the five-minute stale threshold plus the next 60-second sweep; recovery pauses while the worker is down."*
 
 ---

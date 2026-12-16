@@ -19,13 +19,15 @@ from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.db import get_conn, log_audit_event
-from app.metrics import llm_validation_retries_total
+from app.metrics import llm_provider_failovers_total, llm_validation_retries_total
 from app.pii import mask_payload
 
 
 MCP_TOOL_TIMEOUT_SECONDS = 2.0
 LLM_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 LLM_MODEL = "openai/gpt-oss-120b"
+OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_MODEL = "z-ai/glm-5.3"
 LLM_TIMEOUT_SECONDS = 5.0
 LLM_MAX_ATTEMPTS = 3
 LLM_RETRY_BACKOFF_SECONDS = 0.25
@@ -149,18 +151,19 @@ class LLMTransportError(RuntimeError):
         self.retry_after_seconds = retry_after_seconds
 
 
-def call_llm(messages: list[dict[str, str]]) -> str:
-    """Synchronously send one chat request; never call from an async request path."""
-    api_key = os.getenv("GROQ_API_KEY")
-    if not api_key or api_key == "paste_your_groq_key_here":
-        raise LLMConfigurationError("GROQ_API_KEY is required for LLM triage")
-
+def _post_chat_completion(
+    messages: list[dict[str, str]],
+    api_url: str,
+    api_key: str,
+    model: str,
+) -> str:
+    """Send one chat request to a single OpenAI-compatible provider."""
     try:
         response = httpx.post(
-            LLM_API_URL,
+            api_url,
             headers={"Authorization": f"Bearer {api_key}"},
             json={
-                "model": LLM_MODEL,
+                "model": model,
                 "temperature": 0,
                 "messages": messages,
                 "response_format": {"type": "json_object"},
@@ -237,6 +240,33 @@ def call_llm(messages: list[dict[str, str]]) -> str:
             retryable=False,
         )
     return content
+
+
+def call_llm(messages: list[dict[str, str]]) -> str:
+    """Call the primary provider; fall back to OpenRouter when configured."""
+    try:
+        api_key = os.getenv("GROQ_API_KEY")
+        if not api_key or api_key == "paste_your_groq_key_here":
+            raise LLMConfigurationError("GROQ_API_KEY is required for LLM triage")
+        return _post_chat_completion(messages, LLM_API_URL, api_key, LLM_MODEL)
+    except (LLMTransportError, LLMConfigurationError) as primary_exc:
+        fallback_key = os.getenv("OPENROUTER_API_KEY")
+        if not fallback_key or fallback_key == "paste_your_openrouter_key_here":
+            raise
+        fallback_model = os.getenv("OPENROUTER_MODEL") or OPENROUTER_MODEL
+        llm_provider_failovers_total.inc()
+        try:
+            return _post_chat_completion(
+                messages, OPENROUTER_API_URL, fallback_key, fallback_model
+            )
+        except LLMTransportError as fallback_exc:
+            raise LLMTransportError(
+                fallback_exc.reason_code,
+                f"{fallback_exc} (primary provider failed first: "
+                f"{primary_exc.reason_code})",
+                fallback_exc.retryable,
+                fallback_exc.retry_after_seconds,
+            ) from fallback_exc
 
 
 def verify_citations(

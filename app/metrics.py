@@ -17,6 +17,11 @@ llm_validation_retries_total = Counter(
     "Total LLM self-correction retries during triage validation",
 )
 
+llm_provider_failovers_total = Counter(
+    "llm_provider_failovers_total",
+    "Total failovers from the primary LLM provider to OpenRouter",
+)
+
 triage_abandoned_total = Counter(
     "triage_abandoned_total",
     "Total tickets abandoned without a validated decision",

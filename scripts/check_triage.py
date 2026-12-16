@@ -19,6 +19,9 @@ from pydantic import ValidationError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.agent import (
+    LLM_API_URL,
+    OPENROUTER_API_URL,
+    OPENROUTER_MODEL,
     LLMConfigurationError,
     LLMTransportError,
     RoutingOutcome,
@@ -258,7 +261,7 @@ def check_transport_status(
     expected_body=None, excluded_body=None, headers=None,
     expected_retry_after=None,
 ):
-    with patch.dict(os.environ, {"GROQ_API_KEY": "offline-test-key"}):
+    with patch.dict(os.environ, {"GROQ_API_KEY": "offline-test-key", "OPENROUTER_API_KEY": ""}):
         with patch(
             "app.agent.httpx.post",
             return_value=FakeResponse(status_code, body, headers),
@@ -316,7 +319,7 @@ def check_provider_rate_limit_returns_without_retry():
 
 
 def check_http_429_returns_once_from_triage():
-    with patch.dict(os.environ, {"GROQ_API_KEY": "offline-test-key"}):
+    with patch.dict(os.environ, {"GROQ_API_KEY": "offline-test-key", "OPENROUTER_API_KEY": ""}):
         with (
             patch(
                 "app.agent.httpx.post",
@@ -399,7 +402,7 @@ def check_low_severity_case_routing_preview():
 
 
 def check_transport_timeout():
-    with patch.dict(os.environ, {"GROQ_API_KEY": "offline-test-key"}):
+    with patch.dict(os.environ, {"GROQ_API_KEY": "offline-test-key", "OPENROUTER_API_KEY": ""}):
         with patch(
             "app.agent.httpx.post",
             side_effect=httpx.TimeoutException("simulated timeout"),
@@ -416,7 +419,7 @@ def check_transport_timeout():
 
 
 def check_missing_key_is_terminal():
-    with patch.dict(os.environ, {"GROQ_API_KEY": ""}):
+    with patch.dict(os.environ, {"GROQ_API_KEY": "", "OPENROUTER_API_KEY": ""}):
         with patch("app.agent.httpx.post") as post:
             try:
                 call_llm([])
@@ -426,11 +429,103 @@ def check_missing_key_is_terminal():
             raise AssertionError("missing key did not raise LLMConfigurationError")
 
 
+def check_openrouter_fallback_after_primary_rate_limit():
+    from prometheus_client import REGISTRY
+
+    failovers_before = (
+        REGISTRY.get_sample_value("llm_provider_failovers_total") or 0.0
+    )
+    response_body = json.dumps(
+        {"choices": [{"message": {"content": valid_response()}}]}
+    )
+    with patch.dict(
+        os.environ,
+        {
+            "GROQ_API_KEY": "offline-test-key",
+            "OPENROUTER_API_KEY": "offline-fallback-key",
+            "OPENROUTER_MODEL": "",
+        },
+    ):
+        with patch(
+            "app.agent.httpx.post",
+            side_effect=[
+                FakeResponse(429, headers={"Retry-After": "864"}),
+                FakeResponse(200, response_body),
+            ],
+        ) as post:
+            with redirect_stderr(io.StringIO()):
+                outcome = run_triage_with_retries(TICKET, CONTEXT)
+
+    assert outcome.reason == "ok"
+    assert outcome.decision is not None
+    assert post.call_count == 2
+    primary_call, fallback_call = post.call_args_list
+    assert primary_call.args[0] == LLM_API_URL
+    assert fallback_call.args[0] == OPENROUTER_API_URL
+    assert fallback_call.kwargs["headers"]["Authorization"] == (
+        "Bearer offline-fallback-key"
+    )
+    assert fallback_call.kwargs["json"]["model"] == OPENROUTER_MODEL
+    assert fallback_call.kwargs["json"]["temperature"] == 0
+    failovers_after = (
+        REGISTRY.get_sample_value("llm_provider_failovers_total") or 0.0
+    )
+    assert failovers_after == failovers_before + 1
+    return "Groq 429 falls back to OpenRouter, completes triage, increments failover counter"
+
+
+def check_both_providers_fail_reports_fallback_error():
+    with patch.dict(
+        os.environ,
+        {
+            "GROQ_API_KEY": "offline-test-key",
+            "OPENROUTER_API_KEY": "offline-fallback-key",
+            "OPENROUTER_MODEL": "",
+        },
+    ):
+        with patch(
+            "app.agent.httpx.post",
+            side_effect=[
+                FakeResponse(429, headers={"Retry-After": "864"}),
+                FakeResponse(429, headers={"Retry-After": "30"}),
+            ],
+        ) as post:
+            try:
+                call_llm([])
+            except LLMTransportError as exc:
+                assert exc.reason_code == "llm_rate_limited"
+                assert exc.retry_after_seconds == 30.0
+                assert "primary provider failed first: llm_rate_limited" in str(exc)
+            else:
+                raise AssertionError("double failure did not raise LLMTransportError")
+    assert post.call_count == 2
+    return "both providers failing surfaces fallback error with primary reason noted"
+
+
+def check_openrouter_used_when_primary_key_missing():
+    response_body = json.dumps(
+        {"choices": [{"message": {"content": valid_response()}}]}
+    )
+    with patch.dict(
+        os.environ,
+        {"GROQ_API_KEY": "", "OPENROUTER_API_KEY": "offline-fallback-key"},
+    ):
+        with patch(
+            "app.agent.httpx.post",
+            return_value=FakeResponse(200, response_body),
+        ) as post:
+            content = call_llm([])
+    assert content == valid_response()
+    assert post.call_count == 1
+    assert post.call_args.args[0] == OPENROUTER_API_URL
+    return "missing primary key still works when OpenRouter key is configured"
+
+
 def check_llm_temperature_is_zero():
     response_body = json.dumps(
         {"choices": [{"message": {"content": valid_response()}}]}
     )
-    with patch.dict(os.environ, {"GROQ_API_KEY": "offline-test-key"}):
+    with patch.dict(os.environ, {"GROQ_API_KEY": "offline-test-key", "OPENROUTER_API_KEY": ""}):
         with patch(
             "app.agent.httpx.post",
             return_value=FakeResponse(200, response_body),
@@ -1841,6 +1936,9 @@ def main():
             body='{"error":"server_overloaded"}', expected_body="server_overloaded"
         )),
         ("HTTP timeout retryable", check_transport_timeout),
+        ("OpenRouter fallback completes triage after primary 429", check_openrouter_fallback_after_primary_rate_limit),
+        ("Both providers failing reports fallback error", check_both_providers_fail_reports_fallback_error),
+        ("OpenRouter used when primary key missing", check_openrouter_used_when_primary_key_missing),
         ("HTTP 404 terminal with body", lambda: check_transport_status(
             404, "llm_terminal", False,
             body='{"error":{"code":"model_not_found"}}', expected_body="model_not_found"
