@@ -66,6 +66,17 @@ This spec builds the *plug point*, not the automation. Any future trigger uses t
 
 Why the seam is safe for automation: idempotent (unchanged files → no embed, no writes), advisory-locked (no interleaving), non-zero exit on error, machine-readable JSON summary, version row gives a timestamp of every real change.
 
+## Deployment shapes (not built)
+
+| Shape | How it plugs in |
+|---|---|
+| Watcher sidecar | Compose service using the same image, `env_file: .env`, `docs/sops` mounted, command polls `--check` and runs sync only on exit 1 |
+| Cron / systemd timer / Kubernetes CronJob | Run `scripts/reingest_sops.py` per schedule; `--check` can be used in alert-only mode |
+| CI / deploy step | Reviewed `docs/sops/**` merge → deploy job runs the script against the deployed DB (GitHub Actions CI stays offline today) |
+| Queue-based ingest worker | Calls `ingest_sops(force=False)` directly; advisory lock keeps it safe beside manual runs |
+
+Gotchas: a file watcher only sees edits inside its own container (bind mount in dev, redeploy in prod); there is no staleness metric yet (`--check` exit code is the raw signal); forgetting to sync leaves old SOP text in the DB until `--check` or a sync runs.
+
 ## Code Style
 
 Same shape as today's `ingest_sops()`: plain psycopg cursor in one transaction, no ORM:

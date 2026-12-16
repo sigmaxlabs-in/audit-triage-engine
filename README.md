@@ -129,6 +129,45 @@ Requirements: Docker Compose and curl.
      "http://localhost:8000/v1/tickets/${TICKET_ID}"
    ```
 
+## SOP updates & future automation (watcher / cron / CI plug point)
+
+Nothing runs automatically today: updating `docs/sops/*.md` is a manual `scripts/reingest_sops.py` run. The script is the *plug point* a future watcher, cron job, or CI step calls; the trigger is not implemented.
+
+What the script guarantees to any trigger:
+
+| Guarantee | Why a watcher/worker needs it |
+|---|---|
+| Idempotent — unchanged files return `"status":"unchanged"` with no embedding and no writes | Safe to poll every few seconds or double-fire on rapid saves |
+| `--check` — no writes; exit `0` fresh, `1` stale, `2` error | Watch-loop polls cheaply and syncs only on `1` |
+| `pg_advisory_xact_lock` on the ingest transaction | Watcher + manual run (or two replicas) serialize; the second ends as `unchanged` |
+| Exit codes (`0` ok/fresh, `1` stale, `2` error) | Cron/monitoring treats non-zero as failure → alert or retry |
+| Single-line JSON stdout (`status`, `corpus_hash`, `previous_hash`, `chunk_count`, `embedded`) | Logs or a future metric |
+| No local state (skip check compares against Postgres `sop_versions`) | Any replica / ephemeral container works |
+
+Deployment shapes it supports without code changes:
+
+- **Watcher sidecar** — same image, `.env`, and `docs/sops` mounted; loop the check and only sync when stale:
+  ```yaml
+  sop-watcher:
+    build: .
+    env_file: .env
+    depends_on: [db]
+    volumes: ["./docs/sops:/app/docs/sops:ro"]
+    command: >
+      sh -c 'while true; do
+        python scripts/reingest_sops.py --check || python scripts/reingest_sops.py;
+        sleep 15; done'
+  ```
+- **Cron / systemd timer / Kubernetes CronJob** — run the sync per schedule; `--check` can run separately in alert-only mode.
+- **CI / deploy step** — after a reviewed merge touching `docs/sops/**`, the deploy job runs `reingest_sops.py` against the deployed DB. Today's GitHub Actions CI stays offline (no Postgres) by design.
+- **Queue-based ingest worker** — call `ingest_sops(force=False)` directly; the advisory lock keeps it safe beside manual runs.
+
+Deployment gotchas:
+
+- A file watcher only sees edits in **its own container**: dev bind-mounts `.:/app` see live edits; in a baked production image files change only on redeploy, so the trigger there is usually the CI/deploy step.
+- No staleness metric/endpoint exists yet; `--check` exit code is the raw signal. A future Prometheus gauge (e.g. `sop_corpus_stale`) is a small follow-up.
+- If you edit an SOP and forget to run the script, the database keeps serving the old text until a sync runs; `--check` detects the drift.
+
 ## Decisions worth defending
 
 - **Schema gate vs prompt KPI:** release-gate pass means every golden case yields a validated `TriageDecision` within three attempts; a `None` result fails the case and is reason-coded so no-evidence is not mislabeled as a schema failure. First-attempt pass rate is tracked separately as a prompt-quality KPI. Pre-registered prompt-review trigger: below **80%** first-attempt pass rate on the golden set (an initial target to reassess against measured results, not a release gate).
