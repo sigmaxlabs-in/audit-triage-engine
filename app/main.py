@@ -177,7 +177,7 @@ class ApproveRequest(BaseModel):
 
 
 class RejectRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     reason: str = Field(min_length=1)
 
 
@@ -223,7 +223,7 @@ def get_ticket(
 @app.post("/v1/tickets/{ticket_id}/approve")
 def approve_ticket(
     ticket_id: uuid.UUID,
-    payload: ApproveRequest,
+    payload: ApproveRequest | None = None,
     _role: str = Depends(require_approver),
 ):
     conn = get_conn()
@@ -248,11 +248,10 @@ def approve_ticket(
                 row = cur.fetchone()
                 if row is None:
                     raise HTTPException(status_code=404, detail="Ticket not found")
-                if row["status"] != "PENDING_APPROVAL":
-                    raise HTTPException(
-                        status_code=409,
-                        detail=f"Ticket is not in PENDING_APPROVAL (current: {row['status']})",
-                    )
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Ticket is not in PENDING_APPROVAL (current: {row['status']})",
+                )
 
         log_audit_event(
             conn,
@@ -260,7 +259,7 @@ def approve_ticket(
             "PENDING_APPROVAL",
             "EXECUTED",
             "approver",
-            {"note": payload.note},
+            {"note": payload.note if payload else None},
         )
         conn.commit()
     except HTTPException:
@@ -303,11 +302,10 @@ def reject_ticket(
                 row = cur.fetchone()
                 if row is None:
                     raise HTTPException(status_code=404, detail="Ticket not found")
-                if row["status"] != "PENDING_APPROVAL":
-                    raise HTTPException(
-                        status_code=409,
-                        detail=f"Ticket is not in PENDING_APPROVAL (current: {row['status']})",
-                    )
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Ticket is not in PENDING_APPROVAL (current: {row['status']})",
+                )
 
         log_audit_event(
             conn,

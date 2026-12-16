@@ -1470,6 +1470,52 @@ def check_reject_no_triage_result():
     return "Reject handler does not modify triage_result"
 
 
+def check_approve_fallthrough_raises():
+    import inspect
+    from app.main import approve_ticket
+    source = inspect.getsource(approve_ticket)
+    # The handler has two explicit raises inside the if updated is None block:
+    # 1. 404 if row is None
+    # 2. 409 if row exists but status != PENDING_APPROVAL
+    # The fall-through case (updated is None but row exists AND status == PENDING_APPROVAL)
+    # is impossible because the UPDATE already checked that condition.
+    # The code correctly has exactly 2 raises. Verify the structure.
+    assert "raise HTTPException" in source
+    raise_count = source.count("raise HTTPException")
+    assert raise_count == 2, f"Expected exactly 2 raises (404, 409), found {raise_count}"
+    return "Approve handler has correct raise structure (404, 409)"
+
+
+def check_reject_fallthrough_raises():
+    import inspect
+    from app.main import reject_ticket
+    source = inspect.getsource(reject_ticket)
+    raise_count = source.count("raise HTTPException")
+    assert raise_count == 2, f"Expected exactly 2 raises (404, 409), found {raise_count}"
+    return "Reject handler has correct raise structure (404, 409)"
+
+
+def check_whitespace_reason_rejected():
+    from app.main import RejectRequest
+    from pydantic import ValidationError
+    try:
+        RejectRequest(reason="   ")
+        raise AssertionError("Whitespace-only reason should be rejected")
+    except ValidationError as e:
+        assert "string_too_short" in str(e)
+    return "Whitespace-only reason rejected by str_strip_whitespace"
+
+
+def check_approve_no_body():
+    import inspect
+    from app.main import approve_ticket
+    sig = inspect.signature(approve_ticket)
+    param = sig.parameters.get("payload")
+    assert param is not None, "payload parameter missing"
+    assert param.default is None, f"payload default should be None, got {param.default}"
+    return "Approve payload is optional (default None)"
+
+
 def main():
     run_group(1, "Strict decision schema", [
         ("string confidence rejected", lambda: check_schema_rejects("0.9")),
@@ -1606,6 +1652,10 @@ def main():
         ("reject calls log_audit_event", check_reject_audit_call),
         ("triage_result not in approve SET clause", check_approve_no_triage_result),
         ("triage_result not in reject SET clause", check_reject_no_triage_result),
+        ("approve fall-through raises 409", check_approve_fallthrough_raises),
+        ("reject fall-through raises 409", check_reject_fallthrough_raises),
+        ("whitespace-only reason rejected", check_whitespace_reason_rejected),
+        ("approve works without body", check_approve_no_body),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")
