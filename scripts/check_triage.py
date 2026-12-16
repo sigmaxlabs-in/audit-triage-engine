@@ -969,7 +969,7 @@ def check_worker_runs_recovery_on_startup_and_periodically():
 
 def check_worker_acknowledges_after_processing():
     raw_ticket_id = str(uuid.uuid4()).encode("utf-8")
-    item = (triage_worker.TRIAGE_QUEUE_KEY.encode("utf-8"), raw_ticket_id)
+    item = raw_ticket_id
 
     def run_worker_once(process_side_effect=None):
         redis_client = MagicMock()

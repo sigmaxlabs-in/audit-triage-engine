@@ -558,14 +558,14 @@ def run_worker():
             continue
 
         try:
-            ticket_id = uuid.UUID(item[1].decode("utf-8"))
+            ticket_id = uuid.UUID(item.decode("utf-8"))
         except ValueError as exc:
             print(f"Skipping invalid queue item: {exc}", flush=True)
             continue
 
         try:
             process_ticket(ticket_id)
-            r.lrem(PROCESSING_QUEUE_KEY, 1, item[1])
+            r.lrem(PROCESSING_QUEUE_KEY, 1, item)
         except Exception as exc:
             print(
                 f"Ticket {ticket_id} processing failed: "
