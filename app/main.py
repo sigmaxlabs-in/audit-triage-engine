@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
-from app.auth import get_current_role, validate_api_keys
+from app.auth import get_current_role, require_approver, validate_api_keys
 from app.db import get_conn, init_db, log_audit_event
 
 
@@ -168,6 +168,19 @@ def create_ticket(
     return {"ticket_id": str(ticket_id), "status": "RECEIVED"}
 
 
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ApproveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    note: str | None = None
+
+
+class RejectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=1)
+
+
 @app.get("/v1/tickets/{ticket_id}")
 def get_ticket(
     ticket_id: uuid.UUID,
@@ -205,3 +218,113 @@ def get_ticket(
         conn.close()
 
     return {"ticket": ticket, "audit_events": audit_events}
+
+
+@app.post("/v1/tickets/{ticket_id}/approve")
+def approve_ticket(
+    ticket_id: uuid.UUID,
+    payload: ApproveRequest,
+    _role: str = Depends(require_approver),
+):
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE tickets
+                SET status = 'EXECUTED'
+                WHERE id = %s AND status = 'PENDING_APPROVAL'
+                RETURNING id
+                """,
+                (ticket_id,),
+            )
+            updated = cur.fetchone()
+
+            if updated is None:
+                cur.execute(
+                    "SELECT status FROM tickets WHERE id = %s",
+                    (ticket_id,),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    raise HTTPException(status_code=404, detail="Ticket not found")
+                if row["status"] != "PENDING_APPROVAL":
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Ticket is not in PENDING_APPROVAL (current: {row['status']})",
+                    )
+
+        log_audit_event(
+            conn,
+            ticket_id,
+            "PENDING_APPROVAL",
+            "EXECUTED",
+            "approver",
+            {"note": payload.note},
+        )
+        conn.commit()
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    return {"ticket_id": str(ticket_id), "status": "EXECUTED"}
+
+
+@app.post("/v1/tickets/{ticket_id}/reject")
+def reject_ticket(
+    ticket_id: uuid.UUID,
+    payload: RejectRequest,
+    _role: str = Depends(require_approver),
+):
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE tickets
+                SET status = 'REJECTED'
+                WHERE id = %s AND status = 'PENDING_APPROVAL'
+                RETURNING id
+                """,
+                (ticket_id,),
+            )
+            updated = cur.fetchone()
+
+            if updated is None:
+                cur.execute(
+                    "SELECT status FROM tickets WHERE id = %s",
+                    (ticket_id,),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    raise HTTPException(status_code=404, detail="Ticket not found")
+                if row["status"] != "PENDING_APPROVAL":
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Ticket is not in PENDING_APPROVAL (current: {row['status']})",
+                    )
+
+        log_audit_event(
+            conn,
+            ticket_id,
+            "PENDING_APPROVAL",
+            "REJECTED",
+            "approver",
+            {"reason": payload.reason},
+        )
+        conn.commit()
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    return {"ticket_id": str(ticket_id), "status": "REJECTED"}

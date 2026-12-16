@@ -1393,6 +1393,83 @@ def check_golden_cases_scoring():
     return "Scoring functions produce correct pass/fail at thresholds with correct denominators"
 
 
+def check_approve_route_exists():
+    import inspect
+    from app.main import app
+    routes = [r for r in app.routes if getattr(r, "path", "").endswith("/approve")]
+    assert len(routes) == 1, f"Expected 1 approve route, got {len(routes)}"
+    route = routes[0]
+    assert route.methods == {"POST"}, f"Approve route should be POST, got {route.methods}"
+    # Check dependency on require_approver
+    deps = route.dependant.dependencies
+    dep_names = [d.call.__name__ for d in deps if d.call]
+    assert "require_approver" in dep_names, f"require_approver not in dependencies: {dep_names}"
+    return "Approve route exists with require_approver dependency"
+
+
+def check_reject_route_exists():
+    import inspect
+    from app.main import app
+    routes = [r for r in app.routes if getattr(r, "path", "").endswith("/reject")]
+    assert len(routes) == 1, f"Expected 1 reject route, got {len(routes)}"
+    route = routes[0]
+    assert route.methods == {"POST"}, f"Reject route should be POST, got {route.methods}"
+    deps = route.dependant.dependencies
+    dep_names = [d.call.__name__ for d in deps if d.call]
+    assert "require_approver" in dep_names, f"require_approver not in dependencies: {dep_names}"
+    return "Reject route exists with require_approver dependency"
+
+
+def check_approve_update_guard():
+    import inspect
+    from app.main import approve_ticket
+    source = inspect.getsource(approve_ticket)
+    assert "AND status = 'PENDING_APPROVAL'" in source, "Approve UPDATE missing PENDING_APPROVAL guard"
+    return "Approve UPDATE has PENDING_APPROVAL guard"
+
+
+def check_reject_update_guard():
+    import inspect
+    from app.main import reject_ticket
+    source = inspect.getsource(reject_ticket)
+    assert "AND status = 'PENDING_APPROVAL'" in source, "Reject UPDATE missing PENDING_APPROVAL guard"
+    return "Reject UPDATE has PENDING_APPROVAL guard"
+
+
+def check_approve_audit_call():
+    import inspect
+    from app.main import approve_ticket
+    source = inspect.getsource(approve_ticket)
+    assert "log_audit_event" in source, "Approve handler missing log_audit_event call"
+    assert "PENDING_APPROVAL" in source and "EXECUTED" in source, "Audit call missing state transition"
+    return "Approve handler calls log_audit_event with correct states"
+
+
+def check_reject_audit_call():
+    import inspect
+    from app.main import reject_ticket
+    source = inspect.getsource(reject_ticket)
+    assert "log_audit_event" in source, "Reject handler missing log_audit_event call"
+    assert "PENDING_APPROVAL" in source and "REJECTED" in source, "Audit call missing state transition"
+    return "Reject handler calls log_audit_event with correct states"
+
+
+def check_approve_no_triage_result():
+    import inspect
+    from app.main import approve_ticket
+    source = inspect.getsource(approve_ticket)
+    assert "triage_result" not in source or "SET triage_result" not in source, "Approve handler should not modify triage_result"
+    return "Approve handler does not modify triage_result"
+
+
+def check_reject_no_triage_result():
+    import inspect
+    from app.main import reject_ticket
+    source = inspect.getsource(reject_ticket)
+    assert "triage_result" not in source or "SET triage_result" not in source, "Reject handler should not modify triage_result"
+    return "Reject handler does not modify triage_result"
+
+
 def main():
     run_group(1, "Strict decision schema", [
         ("string confidence rejected", lambda: check_schema_rejects("0.9")),
@@ -1519,6 +1596,16 @@ def main():
         ("group counts 8/4/4/4", check_golden_cases_group_counts),
         ("is_injection only on injection group", check_golden_cases_injection_flag),
         ("scoring functions work on fabricated rows", check_golden_cases_scoring),
+    ])
+    run_group(15, "Day 21 approve/reject endpoints (offline)", [
+        ("approve route exists and uses require_approver", check_approve_route_exists),
+        ("reject route exists and uses require_approver", check_reject_route_exists),
+        ("approve UPDATE has PENDING_APPROVAL guard", check_approve_update_guard),
+        ("reject UPDATE has PENDING_APPROVAL guard", check_reject_update_guard),
+        ("approve calls log_audit_event", check_approve_audit_call),
+        ("reject calls log_audit_event", check_reject_audit_call),
+        ("triage_result not in approve SET clause", check_approve_no_triage_result),
+        ("triage_result not in reject SET clause", check_reject_no_triage_result),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")
