@@ -44,10 +44,16 @@ The diagram is retained from the handbook as a target blueprint. Its `FastMCP` l
 | Result | Verified value | Reproduce it |
 |---|---:|---|
 | Hybrid SOP retrieval | Recall@3: **10/10 (100%)**; top-3 results had unique SOP IDs in **10/10 queries** | `docker compose exec -T api python scripts/test_rag.py` |
-| Offline triage checker | **10/10 groups, exit 0** | `docker compose exec -T api python scripts/check_triage.py` |
+| Offline triage checker | **14/14 groups, exit 0** | `docker compose exec -T api python scripts/check_triage.py` |
 | Indexed SOP chunks | **20** | `docker compose exec -T db psql -U postgres -d triage -c "SELECT COUNT(*) FROM sop_chunks;"` |
 | Embedding dimensions | **384** | `docker compose exec -T db psql -U postgres -d triage -c "SELECT MIN(vector_dims(embedding)), MAX(vector_dims(embedding)) FROM sop_chunks WHERE embedding IS NOT NULL;"` |
 | Hybrid ranking | pgvector cosine + PostgreSQL `ts_rank` full-text ranking combined with reciprocal-rank fusion (not BM25 proper) | `grep -nE "embedding <=>|ts_rank|rrf_score" app/rag.py` |
+| Scoped MCP tools | `search_sop_policy`, `get_service_sla_stats`, `check_duplicate_tickets` | `docker compose exec -T api python -c "import asyncio; from app.mcp_server import mcp; print([tool.name for tool in asyncio.run(mcp.list_tools())])"` |
+| Duplicate context | **3 sampled of 18 matching billing tickets** | `docker compose exec -T api python -c "from app.mcp_server import check_duplicate_tickets; r=check_duplicate_tickets('billing'); print('sample:', len(r['open_tickets']), 'total:', r['matching_total'])"` |
+| Context audit trail | `PROCESSING → CONTEXT_GATHERED`, including cited SOP IDs and separate duplicate sample/total counts | `docker compose exec -T db psql -U postgres -d triage -c "SELECT from_state, to_state, actor, details FROM audit_events WHERE to_state='CONTEXT_GATHERED' ORDER BY seq DESC LIMIT 1;"` |
+| Audit event ordering | Identity-backed monotonic `seq`; insert path can be checked in a rolled-back transaction | `docker compose exec -T db psql -U postgres -d triage -c "BEGIN; INSERT INTO audit_events (event_id, ticket_id, from_state, to_state, actor, details) VALUES (gen_random_uuid(), NULL, 'PROBE', 'PROBE', 'probe', '{}'::jsonb) RETURNING seq; ROLLBACK;"` |
+| Prometheus metrics | `tickets_total`, `triage_duration_seconds`, `llm_validation_retries_total`, `triage_abandoned_total` on worker `:9100` and API `:8000/metrics` | `curl -s localhost:9100/metrics \| grep -E "tickets_total|triage_duration_seconds_count"` |
+| Golden eval gate | **19/20 HITL (95%)**, 4/4 injection block, 20/20 schema, 15/16 citation recall (93.8%) — all gates pass | `docker compose exec -T api python evals/run_evals.py` |
 | Scoped MCP tools | `search_sop_policy`, `get_service_sla_stats`, `check_duplicate_tickets` | `docker compose exec -T api python -c "import asyncio; from app.mcp_server import mcp; print([tool.name for tool in asyncio.run(mcp.list_tools())])"` |
 | Duplicate context | **3 sampled of 18 matching billing tickets** | `docker compose exec -T api python -c "from app.mcp_server import check_duplicate_tickets; r=check_duplicate_tickets('billing'); print('sample:', len(r['open_tickets']), 'total:', r['matching_total'])"` |
 | Context audit trail | `PROCESSING → CONTEXT_GATHERED`, including cited SOP IDs and separate duplicate sample/total counts | `docker compose exec -T db psql -U postgres -d triage -c "SELECT from_state, to_state, actor, details FROM audit_events WHERE to_state='CONTEXT_GATHERED' ORDER BY seq DESC LIMIT 1;"` |
@@ -139,7 +145,12 @@ Requirements: Docker Compose and curl.
 - Wiring the LLM triage helper and structured-output retries into the worker.
 - Applying the FSM to the complete triage and approval lifecycle.
 - At-least-once queue delivery: current `BRPOP` is at-most-once, so a worker crash after pop can strand a ticket in `RECEIVED`. Day 21 should move items to a processing list (`BRPOPLPUSH`/`LMOVE`), acknowledge after commit, and add visibility for tickets stuck in `RECEIVED`.
-- The full schema, injection-block, HITL, and citation-recall evaluation gate.
 - A dedicated read-only PostgreSQL role for the MCP server.
 
 These are roadmap items, not capabilities claimed by the current implementation.
+
+## Residual risks (documented, not fixed)
+
+- **Out-of-scope confidence is model-reported.** The deterministic gate only reacts to the `confidence_score` number; if the model still returns ≥0.80 on an out-of-scope ticket, it will auto-approve. The 19/20 HITL baseline shows this is rare but possible. Long-term fix: an explicit `in_scope: bool` field in `TriageDecision` or a retrieval relevance signal.
+- **Citation recall depends on retrieval.** `injection-1` missed its expected SOP-104 (cosine 0.715) because SOP-202 scored 0.718 — a near-tie. This is a retrieval ranking edge case, not a schema failure.
+- **Provider rate limit (100 req/day)** limits live evaluation throughput. The golden gate passes offline; live runs are constrained by the Groq free tier.
