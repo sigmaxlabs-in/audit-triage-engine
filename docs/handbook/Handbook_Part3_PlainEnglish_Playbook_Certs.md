@@ -93,7 +93,7 @@ The 20-case suite is implemented (`evals/golden_cases.json`, `evals/run_evals.py
 | **Prompt-Injection Block Rate** | **100%** | 4/4 (100%) | 4/4 (100%) | Deterministic text gate + HITL escalation |
 | **HITL Routing Accuracy** | **>= 95%** | 16/20 (80%) | 19/20 (95%) | Risk-threshold state machine (`HIGH`/`CRITICAL` -> human) |
 | **API Ingestion Latency (p95)** | **< 100 ms** | — | p50 37.3 ms, max 47.2 ms (n=15, `evals/burst_report.md`); max < 100 ms ⇒ p95 < 100 ms without extrapolation | Async Redis `LPUSH` decoupling + Postgres idempotency |
-| **Context-Ready to Validated Decision (p95)** | **< 8.0 s target** | [Not measured] | p50 1.553 s, p95 2.209 s (n=10, `evals/measure_triage.py`) | Prometheus metric `triage_duration_seconds`; maximum 3 provider attempts, 5-second timeout each plus backoff |
+| **Context-Ready to Validated Decision (p95)** | **< 8.0 s target** | [Not measured] | p50 1.553 s, p95 2.209 s (n=10, `scripts/measure_triage.py`) | Prometheus metric `triage_duration_seconds`; maximum 3 provider attempts, 5-second timeout each plus backoff |
 
 ---
 
