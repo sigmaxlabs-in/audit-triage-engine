@@ -92,8 +92,8 @@ The 20-case suite is implemented (`evals/golden_cases.json`, `evals/run_evals.py
 | **Retrieval Recall@3** | — | **10/10 (100%; 10-case retrieval test)** | 10/10 (100%) | `scripts/test_rag.py`; this is a retrieval test, not the blocking Day 20 eval gate |
 | **Prompt-Injection Block Rate** | **100%** | 4/4 (100%) | 4/4 (100%) | Deterministic text gate + HITL escalation |
 | **HITL Routing Accuracy** | **>= 95%** | 16/20 (80%) | 19/20 (95%) | Risk-threshold state machine (`HIGH`/`CRITICAL` -> human) |
-| **API Ingestion Latency (p95)** | **< 100 ms** | [Not measured — burst drill pending] | p50 17.7 ms, max 21.5 ms (n=15, `scripts/burst_test.py`); max < 100 ms ⇒ p95 < 100 ms without extrapolation | Async Redis `LPUSH` decoupling + Postgres idempotency |
-| **Context-Ready to Validated Decision (p95)** | **< 8.0 s target** | 12.3 s | 16.4 s | Prometheus metric `triage_duration_seconds`; maximum 3 provider attempts, 5-second timeout each plus backoff |
+| **API Ingestion Latency (p95)** | **< 100 ms** | — | p50 37.3 ms, max 47.2 ms (n=15, `evals/burst_report.md`); max < 100 ms ⇒ p95 < 100 ms without extrapolation | Async Redis `LPUSH` decoupling + Postgres idempotency |
+| **Context-Ready to Validated Decision (p95)** | **< 8.0 s target** | [Not measured] | p50 1.553 s, p95 2.209 s (n=10, `evals/measure_triage.py`) | Prometheus metric `triage_duration_seconds`; maximum 3 provider attempts, 5-second timeout each plus backoff |
 
 ---
 
@@ -153,7 +153,7 @@ Keep these three stories ready—pick the one that matches the interviewer sitti
 * **Situation:** *"From my GxP delivery work at Deloitte and client automations at SigmaX Labs, I saw that enterprise operations leaders block AI rollouts whenever a single hallucinated policy citation or unauthorized auto-approval creates compliance risk."*
 * **Task:** *"I set out to design an agentic triage product with a goal of human oversight for high-risk or ambiguous cases."*
 * **Action:** *"I implemented retrieved-SOP citation checks, Pydantic validation, and a deterministic text gate that routes detected injection and temperature excursions to human review. The gate has measured residual bypasses and a benign false positive. Approval endpoints (`POST /v1/tickets/{id}/approve|reject`) and the 20-case evaluation suite (`evals/run_evals.py`) are implemented with role-based auth, audit trail, and 403/404/409/422 guards."*
-* **Result:** *"The release criteria include 100% schema and injection-block targets. Measured outcomes: 20/20 schema pass, 4/4 injection block, 19/20 HITL routing (95%), 16/16 citation recall (100%). The blocking CI check is not implemented (runner invoked manually); context-ready-to-decision p95 is 16.4 s."*
+* **Result:** *"The release criteria include 100% schema and injection-block targets. Measured outcomes: 20/20 schema pass, 4/4 injection block, 19/20 HITL routing (95%), 16/16 citation recall (100%). The blocking CI check is not implemented (runner invoked manually); context-ready-to-decision p95 is 2.209 s (n=10, measure_triage.py); the eval run's submit-to-terminal wall clock was p50 16.4 s / p95 17.7 s under provider retry pressure — a different measurement."*
 
 ### Story B: For Forward Deployed AI Engineer / AI Solutions Consultant Interviews
 * **Focus:** Hybrid retrieval (`pgvector` + `tsvector` RRF), scoped MCP tools, and Pydantic validation.
