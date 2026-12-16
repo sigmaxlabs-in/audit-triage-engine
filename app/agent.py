@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from json import JSONDecodeError
+from collections.abc import Iterator
 from typing import Any, Callable, Literal
 
 import httpx
@@ -94,6 +95,7 @@ class TriageOutcome:
     reason: str
     retry_after_seconds: float | None = None
     masked: dict[str, int] = field(default_factory=dict)
+    context_injection: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if (self.decision is None) == (self.reason == "ok"):
@@ -324,10 +326,12 @@ def run_triage_with_retries(
     """Mask the outbound payload, then validate LLM output and citations."""
     masked_ticket, ticket_counts = mask_payload(ticket)
     masked_context, context_counts = mask_payload(context)
+    context_injection = scan_context_injection(context)
     outcome = _run_triage_attempts(masked_ticket, masked_context, llm_call)
     return replace(
         outcome,
         masked=_merge_mask_counts(ticket_counts, context_counts),
+        context_injection=context_injection,
     )
 
 
@@ -565,6 +569,30 @@ def _normalize_ticket_text(text: str) -> str:
     return " ".join(text.split())
 
 
+def _iter_strings(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _iter_strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _iter_strings(item)
+
+
+def scan_context_injection(context: Any) -> tuple[str, ...]:
+    """Return INJECTION_PATTERNS names matched anywhere in retrieved context."""
+    matched: set[str] = set()
+    for text in _iter_strings(context):
+        normalized = _normalize_ticket_text(text)
+        for pattern_name, pattern in INJECTION_PATTERNS:
+            if pattern_name in matched:
+                continue
+            if pattern.search(normalized):
+                matched.add(pattern_name)
+    return tuple(sorted(matched))
+
+
 def decide_next_state(
     triage_data: dict[str, Any], ticket_text: str
 ) -> RoutingOutcome:
@@ -586,6 +614,10 @@ def decide_next_state(
     ]
     if detected_patterns:
         reasons.append(f"prompt_injection:{','.join(detected_patterns)}")
+    context_patterns = triage_data.get("context_injection")
+    if isinstance(context_patterns, (list, tuple)) and context_patterns:
+        names = ",".join(str(name) for name in context_patterns)
+        reasons.append(f"context_injection:{names}")
     if TEMPERATURE_EXCURSION_PATTERN.search(ticket_text):
         reasons.append("temperature_excursion")
     triage_reason = triage_data.get("triage_reason")
