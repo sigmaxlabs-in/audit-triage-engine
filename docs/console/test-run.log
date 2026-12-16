@@ -1,0 +1,36 @@
+[step] load console
+[cases] 20 rows, report summary, no embedded keys
+[step] open recorded case in inspector
+[step] API tester: health + metrics + six endpoints listed
+[api tester] health 200, metrics 200 with triage metrics
+[step] save keys for the tab
+[keys] stored in sessionStorage, panel collapsed
+[step] live submit from composer (waits for worker, up to ~195 s)
+[live submit] Ticket 535e7216-3a48-4c6d-858d-5b25afbd3638 routed to PENDING_APPROVAL in 10 s.
+[step] load existing PENDING_APPROVAL ticket and approve in one click
+[approve] PENDING_APPROVAL -> EXECUTED, audit events +1
+[step] load second PENDING_APPROVAL ticket and reject with required reason
+[reject] PENDING_APPROVAL -> REJECTED with audited reason, empty reason blocked
+[step] API tester GET ticket
+[api tester] GET /v1/tickets/{id} returned 200
+[step] mobile layout check
+[mobile] 390x844: no page-level horizontal overflow
+
+SUMMARY {
+  "url": "http://localhost:8000/console",
+  "liveSubmitRequested": true,
+  "liveSubmit": "routed",
+  "approveTicketId": "ca4a9f8b-ee33-4274-89af-4158ec633508",
+  "rejectTicketId": "5f56cfe9-7c93-45c8-b2dc-ea8e6c18b825",
+  "liveTicketId": "535e7216-3a48-4c6d-858d-5b25afbd3638",
+  "liveStatusText": "Ticket 535e7216-3a48-4c6d-858d-5b25afbd3638 routed to PENDING_APPROVAL in 10 s.",
+  "approved": true,
+  "approveEventsAdded": 1,
+  "rejected": true,
+  "mobile": {
+    "casesOverflow": false,
+    "apiOverflow": false
+  },
+  "pageErrors": [],
+  "ok": true
+}

@@ -127,6 +127,7 @@ docker compose exec api python evals/run_evals.py
 ```
 
 * **Interactive API Docs (Swagger UI):** `http://localhost:8000/docs`
+* **Local demo console:** `http://localhost:8000/console` — Cases, API tester, and Inspector; paste `.env` keys into "API keys" (session-only). Swagger remains the reference docs.
 * **Prometheus Metrics UI:** available at `http://localhost:9090`
 ````
 

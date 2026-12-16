@@ -1979,6 +1979,93 @@ def check_worker_stamps_sop_version():
     return "worker stamps 12-char sop_version (null-safe) on persisted results"
 
 
+
+def check_console_route_registered():
+    from app.main import app
+
+    routes = [r for r in app.routes if getattr(r, "path", "") == "/console"]
+    assert len(routes) == 1, f"Expected 1 /console route, got {len(routes)}"
+    route = routes[0]
+    assert route.methods == {"GET"}, f"/console should be GET, got {route.methods}"
+    assert getattr(route, "include_in_schema", True) is False, "/console should stay out of OpenAPI schema"
+    assert not route.dependant.dependencies, "/console page itself must not require API keys"
+    return "GET /console registered outside schema with no auth dependency"
+
+
+def check_console_handler_injects_data():
+    from app.main import console_page
+
+    response = console_page()
+    body = response.body.decode("utf-8")
+    assert response.status_code == 200
+    assert "text/html" in (response.media_type or "")
+    assert "<title>Triage console</title>" in body
+    assert "__CONSOLE_BOOTSTRAP__" not in body, "bootstrap placeholder was not replaced"
+    assert '"case_id": "routine-101"' in body, "golden cases missing from injected data"
+    assert "const BOOT = {" in body, "bootstrap script missing"
+    assert "run_report_" in body, "latest eval report name missing from injected data"
+    for env_name in ("SUBMITTER_API_KEY", "APPROVER_API_KEY"):
+        key = os.getenv(env_name)
+        if key and len(key) >= 8:
+            assert key not in body, f"{env_name} leaked into served console HTML"
+    return "console handler injects golden cases/report and never embeds configured keys"
+
+
+def check_console_lists_all_api_endpoints():
+    from app.main import app
+
+    html = Path(_project_root(), "app", "console.html").read_text(encoding="utf-8")
+    api_paths = {
+        route.path
+        for route in app.routes
+        if getattr(route, "path", "").startswith("/v1/") or getattr(route, "path", "") in ("/health", "/metrics")
+    }
+    expected = {
+        "/health",
+        "/metrics",
+        "/v1/tickets",
+        "/v1/tickets/{ticket_id}",
+        "/v1/tickets/{ticket_id}/approve",
+        "/v1/tickets/{ticket_id}/reject",
+    }
+    assert api_paths == expected, f"Unexpected API surface: {sorted(api_paths)}"
+    for path in sorted(expected):
+        assert path in html, f"console missing endpoint {path}"
+    assert 'role="tab"' in html and "API tester" in html and "Inspector" in html and "Cases" in html
+    assert "sessionStorage" in html and "localStorage" not in html
+    assert "<script src" not in html and "https://" not in html and "@import" not in html
+    assert 'X-API-Key' in html
+    return "all 6 endpoints and 3 tabs present; session-only keys; no external assets"
+
+
+def check_console_report_parser_and_controls():
+    from app.main import _load_latest_eval_report
+
+    report = _load_latest_eval_report()
+    assert report is not None, "no evals/run_report_*.md found"
+    assert report["name"].startswith("run_report_") and report["name"].endswith(".md")
+    assert len(report["cases"]) >= 1, "no case rows parsed from latest report"
+    row = report["cases"].get("routine-101")
+    assert row is not None, "routine-101 row missing from parsed report"
+    required = {"group", "expected", "actual", "schema", "injection", "route_match", "citation", "latency"}
+    assert required <= set(row), f"parsed report row missing fields: {required - set(row)}"
+    assert any("Schema pass:" in line for line in report["summary"]), "schema summary not parsed"
+    assert any("HITL routing accuracy:" in line for line in report["summary"]), "HITL summary not parsed"
+
+    html = Path(_project_root(), "app", "console.html").read_text(encoding="utf-8")
+    for needle in (
+        'data-action="approve"',
+        'data-action="reject-open"',
+        'id="reject-reason"',
+        'id="open-ticket-id"',
+        'id="ticket-form"',
+        'id="api-form"',
+        "function esc(",
+    ):
+        assert needle in html, f"console UI control missing: {needle}"
+    return f"parsed {report['name']} ({len(report['cases'])} rows, {len(report['summary'])} metrics); UI controls present"
+
+
 def main():
     run_group(1, "Strict decision schema", [
         ("string confidence rejected", lambda: check_schema_rejects("0.9")),
@@ -2133,6 +2220,13 @@ def main():
     run_group(16, "Day 22 SOP re-ingest & version stamp (offline)", [
         ("corpus hash is stable and content-sensitive", check_corpus_hash_is_stable),
         ("worker stamps sop_version on persisted results", check_worker_stamps_sop_version),
+    ])
+
+    run_group(17, "Demo console (offline)", [
+        ("GET /console registered outside schema, no auth dependency", check_console_route_registered),
+        ("handler injects data and never embeds keys", check_console_handler_injects_data),
+        ("all 6 API endpoints listed, tabs, no external assets", check_console_lists_all_api_endpoints),
+        ("latest report parsed and UI controls present", check_console_report_parser_and_controls),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")

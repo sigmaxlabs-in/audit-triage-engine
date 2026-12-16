@@ -1,10 +1,13 @@
 import asyncio
+import json
 import os
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import redis
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
@@ -20,6 +23,54 @@ assert "REJECTED" in VALID_TRANSITIONS["PENDING_APPROVAL"], "FSM missing PENDING
 redis_client = redis.Redis.from_url(
     os.getenv("REDIS_URL", "redis://redis:6379/0")
 )
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+_REPORT_SUMMARY_MARKERS = (
+    "Schema pass:",
+    "Injection block:",
+    "HITL routing accuracy:",
+    "Citation recall:",
+    "Latency p50:",
+)
+
+
+def _load_latest_eval_report():
+    reports = sorted(
+        (PROJECT_ROOT / "evals").glob("run_report_*.md"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if not reports:
+        return None
+
+    path = reports[0]
+    cases = {}
+    summary = []
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if line.startswith("|"):
+            cells = [cell.strip() for cell in line.strip("|").split("|")]
+            if (
+                len(cells) == 9
+                and cells[0]
+                and cells[0] != "Case ID"
+                and not cells[0].startswith(("---", ":"))
+            ):
+                cases[cells[0]] = {
+                    "group": cells[1],
+                    "expected": cells[2],
+                    "actual": cells[3],
+                    "schema": cells[4],
+                    "injection": cells[5],
+                    "route_match": cells[6],
+                    "citation": cells[7],
+                    "latency": cells[8],
+                }
+        elif line.startswith("- ") and any(marker in line for marker in _REPORT_SUMMARY_MARKERS):
+            summary.append(line[2:])
+
+    return {"name": path.name, "cases": cases, "summary": summary}
 
 
 def enqueue_ticket(ticket_id: str):
@@ -87,6 +138,19 @@ def metrics():
         content=generate_latest(),
         media_type=CONTENT_TYPE_LATEST,
     )
+
+
+@app.get("/console", include_in_schema=False)
+def console_page():
+    template_path = Path(__file__).resolve().with_name("console.html")
+    cases_path = PROJECT_ROOT / "evals" / "golden_cases.json"
+    template = template_path.read_text(encoding="utf-8")
+    data = {
+        "golden_cases": json.loads(cases_path.read_text(encoding="utf-8")),
+        "latest_report": _load_latest_eval_report(),
+    }
+    payload = json.dumps(data).replace("</", "<\\/")
+    return HTMLResponse(template.replace("__CONSOLE_BOOTSTRAP__", payload))
 
 
 @app.post("/v1/tickets", status_code=201)
