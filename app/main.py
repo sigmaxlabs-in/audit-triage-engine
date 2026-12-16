@@ -9,7 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app.auth import get_current_role, require_approver, validate_api_keys
+from app.agent import VALID_TRANSITIONS
 from app.db import get_conn, init_db, log_audit_event
+
+# Assert FSM transitions are legal at startup
+assert "EXECUTED" in VALID_TRANSITIONS["PENDING_APPROVAL"], "FSM missing PENDING_APPROVAL -> EXECUTED"
+assert "REJECTED" in VALID_TRANSITIONS["PENDING_APPROVAL"], "FSM missing PENDING_APPROVAL -> REJECTED"
 
 
 redis_client = redis.Redis.from_url(
@@ -259,7 +264,7 @@ def approve_ticket(
             "PENDING_APPROVAL",
             "EXECUTED",
             "approver",
-            {"note": payload.note if payload else None},
+            {"note": payload.note} if payload and payload.note else {},
         )
         conn.commit()
     except HTTPException:

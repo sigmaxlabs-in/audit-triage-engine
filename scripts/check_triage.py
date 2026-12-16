@@ -1458,7 +1458,7 @@ def check_approve_no_triage_result():
     import inspect
     from app.main import approve_ticket
     source = inspect.getsource(approve_ticket)
-    assert "triage_result" not in source or "SET triage_result" not in source, "Approve handler should not modify triage_result"
+    assert "SET triage_result" not in source, "Approve handler should not modify triage_result"
     return "Approve handler does not modify triage_result"
 
 

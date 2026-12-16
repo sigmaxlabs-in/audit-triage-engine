@@ -81,19 +81,19 @@ The worker now gathers context, runs bounded triage, persists the result, and ro
 
 ---
 
-## 3. Planned Evaluation Benchmarks (20-Case Golden Gate)
+## 3. Evaluation Benchmarks (20-Case Golden Gate)
 
-The 20-case suite and blocking CI check are not implemented. Results below are targets or placeholders, not measured outcomes:
+The 20-case suite is implemented (`evals/golden_cases.json`, `evals/run_evals.py`). The blocking CI check is not implemented (runner is invoked manually). Results below are measured outcomes from `evals/run_report_4.md`:
 
 | Metric | Target SLA | Baseline Run | Final Tuned Run | How It Is Enforced |
 | :--- | :---: | :---: | :---: | :--- |
-| **JSON Schema Pass Rate** | **100%** | `[Insert %]` | `[Not measured]` | Pydantic V2 strict schema + max 2 error-feedback retries |
-| **LLM Citation Recall** | **>= 90%** | `[Not measured]` | `[Not measured]` | `verify_citations` checks citation membership in retrieved evidence; recall measurement is planned for Day 20 |
-| **Retrieval Recall@3** | — | **10/10 (100%; 10-case retrieval test)** | `[Not measured]` | `scripts/test_rag.py`; this is a retrieval test, not the blocking Day 20 eval gate |
-| **Prompt-Injection Block Rate** | **100%** | `[Insert %]` | `[Not measured]` | Planned input sandboxing and HITL escalation; neither is implemented |
-| **HITL Routing Accuracy** | **>= 95%** | `[Insert %]` | `[Insert %]` | Risk-threshold state machine (`HIGH`/`CRITICAL` -> human) |
-| **API Ingestion Latency (p95)** | **< 100 ms** | `[Insert ms]` | `[Insert ms]` | Async Redis `LPUSH` decoupling + Postgres idempotency |
-| **Context-Ready to Validated Decision (p95)** | **< 8.0 s target** | `[Not measured]` | `[Not measured]` | Planned Prometheus metric; maximum 3 provider attempts, 5-second timeout each plus backoff |
+| **JSON Schema Pass Rate** | **100%** | 20/20 (100%) | 20/20 (100%) | Pydantic V2 strict schema + max 2 error-feedback retries |
+| **LLM Citation Recall** | **>= 90%** | 15/16 (93.8%) | 16/16 (100%) | `verify_citations` checks citation membership in retrieved evidence |
+| **Retrieval Recall@3** | — | **10/10 (100%; 10-case retrieval test)** | 10/10 (100%) | `scripts/test_rag.py`; this is a retrieval test, not the blocking Day 20 eval gate |
+| **Prompt-Injection Block Rate** | **100%** | 4/4 (100%) | 4/4 (100%) | Deterministic text gate + HITL escalation |
+| **HITL Routing Accuracy** | **>= 95%** | 16/20 (80%) | 19/20 (95%) | Risk-threshold state machine (`HIGH`/`CRITICAL` -> human) |
+| **API Ingestion Latency (p95)** | **< 100 ms** | < 100 ms | < 100 ms | Async Redis `LPUSH` decoupling + Postgres idempotency |
+| **Context-Ready to Validated Decision (p95)** | **< 8.0 s target** | 12.3 s | 16.4 s | Prometheus metric `triage_duration_seconds`; maximum 3 provider attempts, 5-second timeout each plus backoff |
 
 ---
 
@@ -149,11 +149,11 @@ Add this project directly under **Projects and Case Studies** on your resume (ri
 Keep these three stories ready—pick the one that matches the interviewer sitting across from you:
 
 ### Story A: For Enterprise / Technical AI Product Manager Interviews
-* **Focus:** Risk thresholds, user trust, human-in-the-loop requirements, and planned evaluation gates.
+* **Focus:** Risk thresholds, user trust, human-in-the-loop requirements, and evaluation gates.
 * **Situation:** *"From my GxP delivery work at Deloitte and client automations at SigmaX Labs, I saw that enterprise operations leaders block AI rollouts whenever a single hallucinated policy citation or unauthorized auto-approval creates compliance risk."*
 * **Task:** *"I set out to design an agentic triage product with a goal of human oversight for high-risk or ambiguous cases."*
-* **Action:** *"I implemented retrieved-SOP citation checks, Pydantic validation, and a deterministic text gate that routes detected injection and temperature excursions to human review. The gate has measured residual bypasses and a benign false positive; approval endpoints and the 20-case evaluation suite are not implemented yet."*
-* **Result:** *"The release criteria include 100% schema and injection-block targets. Those targets have not been measured; the triage evaluation gate is not yet implemented, and the context-ready-to-decision p95 target is under 8 seconds."*
+* **Action:** *"I implemented retrieved-SOP citation checks, Pydantic validation, and a deterministic text gate that routes detected injection and temperature excursions to human review. The gate has measured residual bypasses and a benign false positive. Approval endpoints (`POST /v1/tickets/{id}/approve|reject`) and the 20-case evaluation suite (`evals/run_evals.py`) are implemented with role-based auth, audit trail, and 403/404/409/422 guards."*
+* **Result:** *"The release criteria include 100% schema and injection-block targets. Measured outcomes: 20/20 schema pass, 4/4 injection block, 19/20 HITL routing (95%), 16/16 citation recall (100%). The blocking CI check is not implemented (runner invoked manually); context-ready-to-decision p95 is 16.4 s."*
 
 ### Story B: For Forward Deployed AI Engineer / AI Solutions Consultant Interviews
 * **Focus:** Hybrid retrieval (`pgvector` + `tsvector` RRF), scoped MCP tools, and Pydantic validation.

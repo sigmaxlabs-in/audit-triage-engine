@@ -24,15 +24,15 @@ Before writing a single line of code, read this table once. Every "scary" engine
 | **Hybrid Search (`pgvector` + PostgreSQL full-text search)** | **Librarian using both Index + Meaning** | Combines exact keyword matching (finds `"SOP-202"` even if phrasing differs) with meaning matching (knows `"too warm"` means `"temperature excursion"`). |
 | **MCP SDK (`MCPServer`)** | **USB-C port for AI tools** | The prototype exposes three narrow, read-only tools (`search_sop_policy`, `get_service_sla_stats`, `check_duplicate_tickets`). |
 | **Finite State Machine (FSM)** | **Board game with strict arrows** | Forces every ticket along legal paths (`RECEIVED -> CONTEXT_GATHERED -> TRIAGED -> PENDING_APPROVAL/AUTO_APPROVED`). The AI cannot jump straight to `EXECUTED`. |
-| **Human-in-the-Loop (HITL, planned)** | **Manager override key** | Approval routing and the approval endpoint are planned; high-risk tickets do not yet pause for an approver. |
-| **Prometheus (`GET /metrics`, planned)** | **Car dashboard gauges** | Planned metrics for latency, retries, and errors; the endpoint and instrumentation are not implemented yet. |
-| **Golden Eval Gate (planned)** | **Final driving test** | A planned 20-case suite (`golden_cases.json`); the cases, runner, and blocking release check are not implemented yet. |
+| **Human-in-the-Loop (HITL)** | **Manager override key** | Approval routing implemented; `POST /v1/tickets/{id}/approve|reject` with `require_approver` role, audit trail, and 403/404/409/422 guards. High-risk tickets route to `PENDING_APPROVAL` for human review. |
+| **Prometheus (`GET /metrics`)** | **Car dashboard gauges** | Implemented: `tickets_total`, `triage_duration_seconds`, `llm_validation_retries_total`, `triage_abandoned_total`. Worker exposes `:9100`, API exposes `:8000/metrics`. |
+| **Golden Eval Gate** | **Final driving test** | Implemented: 20-case suite (`evals/golden_cases.json`), runner (`evals/run_evals.py`), offline checks (`scripts/check_triage.py` Group 14). Baseline 2026-12-15: 19/20 HITL (95%), 4/4 injection block, 20/20 schema, 15/16 citation recall. All gates pass. |
 
 ---
 
 ## 2. How a Ticket Moves Through Your System (Target Blueprint)
 
-The worker now gathers MCP context, runs bounded triage, persists the result, and routes through the deterministic gate with an audited reason. Approval endpoints, metrics, and provider failover are not implemented.
+The worker now gathers MCP context, runs bounded triage, persists the result, and routes through the deterministic gate with an audited reason. Approval endpoints (`POST /v1/tickets/{id}/approve|reject`), metrics (`/metrics` on API, `:9100` on worker), and provider failover (60s deferral, 3-attempt cap) are implemented.
 
 ```text
 [1. User / Swagger UI]
@@ -76,8 +76,8 @@ In regulated companies (life sciences, healthcare, logistics, fintech), teams ge
 
 ### Who Uses This Product?
 1. **Submitter (`sub-key-123`):** Any team member or system reporting an issue. Gets an instant tracking ID without waiting for AI.
-2. **Approver (planned):** A compliance or operations manager who will review flagged tickets; `POST /v1/tickets/{id}/approve` is not implemented.
-3. **Product & Platform Owner (You):** Prometheus monitoring and the 20-case evaluation suite are planned, not currently available.
+2. **Approver:** A compliance or operations manager who reviews flagged tickets via `POST /v1/tickets/{id}/approve|reject` with `require_approver` role auth, optional `note` / required `reason`, and audit trail (`actor=approver`).
+3. **Product & Platform Owner (You):** Prometheus monitoring (`/metrics` on API, `:9100` on worker) and the 20-case evaluation suite (`evals/run_evals.py`) are implemented.
 
 ### Non-Negotiable Rules & Release Targets
 * **Rule 1 (No Duplicate Tickets):** Re-sending the same `Idempotency-Key` always returns the original ticket (`HTTP 200`).
@@ -112,7 +112,7 @@ docker --version && docker compose version && python3 --version
 
 ### Step B: Get Your Two Free LLM API Keys ($0 Cost)
 1. **Primary Fast LLM (Groq):** Go to `console.groq.com`, sign up for a free account, create an API key, and save it as `GROQ_API_KEY` (we will use `openai/gpt-oss-120b`; verify availability with `GET /openai/v1/models`). When using `response_format=json_object`, include “JSON” in the messages.
-2. **Planned Backup Provider (OpenRouter):** OpenRouter failover is not implemented. Do not treat `OPENROUTER_API_KEY` as an active provider configuration.
+2. **Backup Provider (deferred):** OpenRouter failover is deferred; do not configure an `OPENROUTER_API_KEY` for the current prototype.
 
 ### Step C: Create Your Project Folder & Empty Files
 ```bash

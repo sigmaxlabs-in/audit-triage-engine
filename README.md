@@ -54,6 +54,7 @@ The diagram is retained from the handbook as a target blueprint. Its `FastMCP` l
 | Audit event ordering | Identity-backed monotonic `seq`; insert path can be checked in a rolled-back transaction | `docker compose exec -T db psql -U postgres -d triage -c "BEGIN; INSERT INTO audit_events (event_id, ticket_id, from_state, to_state, actor, details) VALUES (gen_random_uuid(), NULL, 'PROBE', 'PROBE', 'probe', '{}'::jsonb) RETURNING seq; ROLLBACK;"` |
 | Prometheus metrics | `tickets_total`, `triage_duration_seconds`, `llm_validation_retries_total`, `triage_abandoned_total` on worker `:9100` and API `:8000/metrics` | `curl -s localhost:9100/metrics \| grep -E "tickets_total|triage_duration_seconds_count"` |
 | Golden eval gate | Implemented: 20-case suite, runner, offline checks. Last **verified** pass: `run_report_4.md` (19/20 HITL 95%, 4/4 injection, 20/20 schema, 16/16 citation). One out_of_scope case auto-approved (residual risk documented). | `docker compose exec -T api python evals/run_evals.py` |
+| Approval endpoints | 403/404/409/422 guards verified; audit rows `PENDING_APPROVAL → EXECUTED|REJECTED`, actor=approver | `curl -X POST .../approve -H "X-API-Key: app-key-999" -d '{"note":"..."}'` |
 | Scoped MCP tools | `search_sop_policy`, `get_service_sla_stats`, `check_duplicate_tickets` | `docker compose exec -T api python -c "import asyncio; from app.mcp_server import mcp; print([tool.name for tool in asyncio.run(mcp.list_tools())])"` |
 | Duplicate context | **3 sampled of 18 matching billing tickets** | `docker compose exec -T api python -c "from app.mcp_server import check_duplicate_tickets; r=check_duplicate_tickets('billing'); print('sample:', len(r['open_tickets']), 'total:', r['matching_total'])"` |
 | Context audit trail | `PROCESSING → CONTEXT_GATHERED`, including cited SOP IDs and separate duplicate sample/total counts | `docker compose exec -T db psql -U postgres -d triage -c "SELECT from_state, to_state, actor, details FROM audit_events WHERE to_state='CONTEXT_GATHERED' ORDER BY seq DESC LIMIT 1;"` |
@@ -142,6 +143,7 @@ Requirements: Docker Compose and curl.
 
 - At-least-once queue delivery: current `BRPOP` is at-most-once, so a worker crash after pop can strand a ticket in `RECEIVED`. Future work should move items to a processing list (`BRPOPLPUSH`/`LMOVE`), acknowledge after commit, and add visibility for tickets stuck in `RECEIVED`.
 - A dedicated read-only PostgreSQL role for the MCP server.
+- Execution of `AUTO_APPROVED` tickets: `EXECUTED` is an FSM terminal for human approval only. `AUTO_APPROVED` tickets have no side effect to perform and are not transitioned further.
 
 These are roadmap items, not capabilities claimed by the current implementation.
 
