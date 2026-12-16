@@ -14,7 +14,7 @@ Before writing a single line of code, read this table once. Every "scary" engine
 
 | Technical Term | Everyday Analogy | What It Actually Does in Our Project |
 | :--- | :--- | :--- |
-| **Docker & Docker Compose** | **Pre-packed lunchboxes** | Runs the Python app, Postgres database, and Redis queue; a Prometheus monitor is planned. |
+| **Docker & Docker Compose** | **Pre-packed lunchboxes** | Runs the Python app, Postgres database, Redis queue, and Prometheus monitor. |
 | **REST API (FastAPI)** | **Restaurant waiter** | Takes incoming ticket orders (`POST /v1/tickets`), checks if the order makes sense, hands it to the kitchen, and gives the customer a receipt ID immediately. |
 | **Pydantic V2** | **Strict form inspector** | Checks that incoming tickets—and outgoing AI decisions—have the exact fields and data types required (no missing fields or made-up severity levels). |
 | **PostgreSQL (`tickets` table)** | **Live order board** | Stores every ticket's current status (`RECEIVED`, `PENDING_APPROVAL`, `EXECUTED`) and final AI triage result. |
@@ -24,7 +24,7 @@ Before writing a single line of code, read this table once. Every "scary" engine
 | **Hybrid Search (`pgvector` + PostgreSQL full-text search)** | **Librarian using both Index + Meaning** | Combines exact keyword matching (finds `"SOP-202"` even if phrasing differs) with meaning matching (knows `"too warm"` means `"temperature excursion"`). |
 | **MCP SDK (`MCPServer`)** | **USB-C port for AI tools** | The prototype exposes three narrow, read-only tools (`search_sop_policy`, `get_service_sla_stats`, `check_duplicate_tickets`). |
 | **Finite State Machine (FSM)** | **Board game with strict arrows** | Forces every ticket along legal paths (`RECEIVED -> CONTEXT_GATHERED -> TRIAGED -> PENDING_APPROVAL/AUTO_APPROVED`). The AI cannot jump straight to `EXECUTED`. |
-| **Human-in-the-Loop (HITL, planned)** | **Manager override key** | Approval routing and the approval endpoint are planned; high-risk tickets do not yet pause for an approver. |
+| **Human-in-the-Loop (HITL)** | **Manager override key** | Approval routing implemented; `POST /v1/tickets/{id}/approve|reject` with `require_approver` role, audit trail, and 403/404/409/422 guards. High-risk tickets route to `PENDING_APPROVAL` for human review. |
 | **Prometheus (`GET /metrics`)** | **Car dashboard gauges** | Implemented: `tickets_total`, `triage_duration_seconds`, `llm_validation_retries_total`, `triage_abandoned_total`. Worker exposes `:9100`, API exposes `:8000/metrics`. |
 | **Golden Eval Gate** | **Final driving test** | Implemented: 20-case suite (`evals/golden_cases.json`), runner (`evals/run_evals.py`), offline checks (`scripts/check_triage.py` Group 14). Last **verified** pass: `run_report_4.md` (19/20 HITL 95%, 4/4 injection, 20/20 schema, 16/16 citation). One out_of_scope case auto-approved (residual risk documented). |
 
@@ -32,7 +32,7 @@ Before writing a single line of code, read this table once. Every "scary" engine
 
 ## 2. How a Ticket Moves Through Your System (Target Blueprint)
 
-The worker now gathers MCP context, runs bounded triage, persists the result, and routes through the deterministic gate with an audited reason. Approval endpoints, metrics, and provider failover are not implemented.
+The worker now gathers MCP context, runs bounded triage, persists the result, and routes through the deterministic gate with an audited reason. Approval endpoints (`POST /v1/tickets/{id}/approve|reject`), metrics (`/metrics` on API, `:9100` on worker), and provider failover (60s deferral, 3-attempt cap) are implemented.
 
 ```text
 [1. User / Swagger UI]
@@ -76,8 +76,8 @@ In regulated companies (life sciences, healthcare, logistics, fintech), teams ge
 
 ### Who Uses This Product?
 1. **Submitter (`sub-key-123`):** Any team member or system reporting an issue. Gets an instant tracking ID without waiting for AI.
-2. **Approver (planned):** A compliance or operations manager who will review flagged tickets; `POST /v1/tickets/{id}/approve` is not implemented.
-3. **Product & Platform Owner (You):** Prometheus monitoring and the 20-case evaluation suite are planned, not currently available.
+2. **Approver:** A compliance or operations manager who reviews flagged tickets via `POST /v1/tickets/{id}/approve|reject` with `require_approver` role auth, optional `note` / required `reason`, and audit trail (`actor=approver`).
+3. **Product & Platform Owner (You):** Prometheus monitoring (`/metrics` on API, `:9100` on worker) and the 20-case evaluation suite (`evals/run_evals.py`) are implemented.
 
 ### Non-Negotiable Rules & Release Targets
 
