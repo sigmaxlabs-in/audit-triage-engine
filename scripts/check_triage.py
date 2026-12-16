@@ -1517,16 +1517,11 @@ def check_approve_no_body():
     return "Approve payload is optional (default None)"
 
 
-def check_intentional_ci_gate_break():
-    raise AssertionError("intentional CI gate test")
-
-
 def main():
     run_group(1, "Strict decision schema", [
         ("string confidence rejected", lambda: check_schema_rejects("0.9")),
         ("boolean confidence rejected", lambda: check_schema_rejects(True)),
         ("integer confidence 1 accepted", check_schema_accepts_one),
-        ("intentional CI gate test", check_intentional_ci_gate_break),
     ])
     run_group(2, "Five distinct abandonment reasons", abandonment_checks())
     run_group(3, "TriageOutcome invariant truth table", outcome_invariant_checks())
