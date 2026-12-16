@@ -867,6 +867,62 @@ def check_worker_recovers_stale_tickets():
     return "recovery sweep re-enqueues stale work and only due deferred tickets"
 
 
+def check_recovery_cleans_processing_orphans():
+    terminal_id = uuid.uuid4()
+    active_id = uuid.uuid4()
+    missing_id = uuid.uuid4()
+    terminal_entry = str(terminal_id).encode("utf-8")
+    malformed_entry = b"not-a-uuid"
+    active_entry = str(active_id).encode("utf-8")
+    missing_entry = str(missing_id).encode("utf-8")
+
+    redis_client = MagicMock()
+    redis_client.lrange.return_value = [
+        terminal_entry,
+        malformed_entry,
+        active_entry,
+        missing_entry,
+    ]
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.fetchall.side_effect = [
+        [
+            {"id": terminal_id, "status": "AUTO_APPROVED"},
+            {"id": active_id, "status": "PROCESSING"},
+        ],
+        [],
+    ]
+
+    with patch("workers.triage_worker.get_conn", return_value=conn):
+        recovered = triage_worker.recover_stale_tickets(redis_client)
+
+    redis_client.lrange.assert_called_once_with(
+        triage_worker.PROCESSING_QUEUE_KEY,
+        0,
+        -1,
+    )
+    redis_client.lrem.assert_has_calls([
+        call(
+            triage_worker.PROCESSING_QUEUE_KEY,
+            1,
+            malformed_entry,
+        ),
+        call(
+            triage_worker.PROCESSING_QUEUE_KEY,
+            1,
+            terminal_entry,
+        ),
+        call(
+            triage_worker.PROCESSING_QUEUE_KEY,
+            1,
+            missing_entry,
+        ),
+    ])
+    assert redis_client.lrem.call_count == 3
+    assert recovered == 0
+    return "malformed, missing, and terminal entries are removed; active work stays"
+
+
 def check_worker_runs_recovery_on_startup_and_periodically():
     redis_client = MagicMock()
     redis_client.blmove.side_effect = [None, KeyboardInterrupt]
@@ -1707,6 +1763,7 @@ def main():
         ("rate-limit deferrals are capped", check_worker_caps_rate_limit_deferrals),
         ("quota exhaustion routes to approval", check_worker_routes_quota_exhaustion_to_approval),
         ("startup recovery sweep re-enqueues stale tickets", check_worker_recovers_stale_tickets),
+        ("recovery cleans processing-list orphans", check_recovery_cleans_processing_orphans),
         ("recovery sweep runs at startup and periodically", check_worker_runs_recovery_on_startup_and_periodically),
         ("worker acknowledges only after processing returns", check_worker_acknowledges_after_processing),
     ])

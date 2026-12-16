@@ -233,9 +233,51 @@ def recover_stale_tickets(
         seconds=RECOVERY_STALE_AFTER_SECONDS
     )
 
+    processing_entries = redis_client.lrange(
+        PROCESSING_QUEUE_KEY,
+        0,
+        -1,
+    )
+    valid_processing_entries = []
+    for raw_entry in processing_entries:
+        try:
+            ticket_id = uuid.UUID(
+                raw_entry.decode("utf-8")
+                if isinstance(raw_entry, bytes)
+                else raw_entry
+            )
+        except (AttributeError, TypeError, UnicodeDecodeError, ValueError):
+            redis_client.lrem(PROCESSING_QUEUE_KEY, 1, raw_entry)
+        else:
+            valid_processing_entries.append((raw_entry, ticket_id))
+
     conn = get_conn()
     try:
         with conn.cursor() as cur:
+            if valid_processing_entries:
+                ticket_ids = list(
+                    {ticket_id for _, ticket_id in valid_processing_entries}
+                )
+                cur.execute(
+                    "SELECT id, status FROM tickets WHERE id = ANY(%s)",
+                    (ticket_ids,),
+                )
+                statuses = {
+                    row["id"]: row["status"] for row in cur.fetchall()
+                }
+                active_states = {
+                    "RECEIVED",
+                    "PROCESSING",
+                    "CONTEXT_GATHERED",
+                }
+                for raw_entry, ticket_id in valid_processing_entries:
+                    if statuses.get(ticket_id) not in active_states:
+                        redis_client.lrem(
+                            PROCESSING_QUEUE_KEY,
+                            1,
+                            raw_entry,
+                        )
+
             cur.execute(
                 """
                 SELECT tickets.id,
