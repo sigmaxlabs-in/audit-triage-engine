@@ -78,6 +78,7 @@ def triage_and_route(
         if outcome.decision is not None
         else {}
     )
+    triage_data["pii_masked"] = outcome.masked
     triage_data["triage_reason"] = outcome.reason
     if outcome.retry_after_seconds is not None:
         triage_data["retry_after_seconds"] = outcome.retry_after_seconds

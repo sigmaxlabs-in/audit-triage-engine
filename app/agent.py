@@ -5,7 +5,7 @@ import re
 import sys
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from json import JSONDecodeError
@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.db import get_conn, log_audit_event
 from app.metrics import llm_validation_retries_total
+from app.pii import mask_payload
 
 
 MCP_TOOL_TIMEOUT_SECONDS = 2.0
@@ -92,6 +93,7 @@ class TriageOutcome:
     decision: TriageDecision | None
     reason: str
     retry_after_seconds: float | None = None
+    masked: dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if (self.decision is None) == (self.reason == "ok"):
@@ -305,7 +307,31 @@ def _log_triage_attempt(
     )
 
 
+def _merge_mask_counts(
+    ticket_counts: dict[str, int], context_counts: dict[str, int]
+) -> dict[str, int]:
+    merged = dict(ticket_counts)
+    for key, value in context_counts.items():
+        merged[key] = merged.get(key, 0) + value
+    return merged
+
+
 def run_triage_with_retries(
+    ticket: dict[str, Any],
+    context: dict[str, Any],
+    llm_call: Callable[[list[dict[str, str]]], str] | None = None,
+) -> TriageOutcome:
+    """Mask the outbound payload, then validate LLM output and citations."""
+    masked_ticket, ticket_counts = mask_payload(ticket)
+    masked_context, context_counts = mask_payload(context)
+    outcome = _run_triage_attempts(masked_ticket, masked_context, llm_call)
+    return replace(
+        outcome,
+        masked=_merge_mask_counts(ticket_counts, context_counts),
+    )
+
+
+def _run_triage_attempts(
     ticket: dict[str, Any],
     context: dict[str, Any],
     llm_call: Callable[[list[dict[str, str]]], str] | None = None,

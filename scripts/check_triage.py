@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline checks for triage validation, retries, and routing."""
 
+import copy
 import io
 import json
 import os
@@ -1013,6 +1014,35 @@ def check_worker_acknowledges_after_processing():
     return "FIFO item moves to processing; only normal processing return is acknowledged"
 
 
+def check_run_triage_masks_outbound_payload():
+    ticket = {
+        "description": "Cold storage reached 9C for 40 minutes with product inside.",
+        "service_name": "cold-storage",
+    }
+    context = {
+        "sop_matches": [{"sop_id": "SOP-101", "text": "mail ops@acme.com"}],
+    }
+    original_ticket = copy.deepcopy(ticket)
+    original_context = copy.deepcopy(context)
+    received = []
+
+    def stub(messages):
+        received.append(messages)
+        return valid_response()
+
+    outcome = run_triage_with_retries(
+        ticket, context, llm_call=stub
+    )
+    assert outcome.reason == "ok"
+    assert outcome.masked == {"emails": 1, "employee_ids": 0, "names": 0}
+    assert ticket == original_ticket
+    assert context == original_context
+    serialized = json.dumps(received[0])
+    assert "ops@acme.com" not in serialized
+    assert "Cold storage reached 9C" in serialized
+    return "raw email absent from stub messages; counts merged; inputs unmutated"
+
+
 def check_success():
     with redirect_stderr(io.StringIO()):
         outcome = run_triage_with_retries(
@@ -1759,6 +1789,7 @@ def main():
     ])
     run_group(9, "Successful triage outcome", [
         ("reason ok and decision present", check_success),
+        ("run_triage_with_retries masks outbound payload", check_run_triage_masks_outbound_payload),
     ])
     run_group(10, "Live measurement helpers", [
         ("attempt logs parsed in order", check_measurement_attempt_log_parser),
