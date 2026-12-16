@@ -59,6 +59,7 @@ The diagram is retained from the handbook as a target blueprint. Its `FastMCP` l
 | Duplicate context | **3 sampled of 18 matching billing tickets** | `docker compose exec -T api python -c "from app.mcp_server import check_duplicate_tickets; r=check_duplicate_tickets('billing'); print('sample:', len(r['open_tickets']), 'total:', r['matching_total'])"` |
 | Context audit trail | `PROCESSING → CONTEXT_GATHERED`, including cited SOP IDs and separate duplicate sample/total counts | `docker compose exec -T db psql -U postgres -d triage -c "SELECT from_state, to_state, actor, details FROM audit_events WHERE to_state='CONTEXT_GATHERED' ORDER BY seq DESC LIMIT 1;"` |
 | Audit event ordering | Identity-backed monotonic `seq`; insert path can be checked in a rolled-back transaction | `docker compose exec -T db psql -U postgres -d triage -c "BEGIN; INSERT INTO audit_events (event_id, ticket_id, from_state, to_state, actor, details) VALUES (gen_random_uuid(), NULL, 'PROBE', 'PROBE', 'probe', '{}'::jsonb) RETURNING seq; ROLLBACK;"` |
+| Burst intake latency | p50 17.7 ms, max 21.5 ms (n=15, `scripts/burst_test.py`); max < 100 ms ⇒ p95 < 100 ms without extrapolation | `docker compose exec -T api python scripts/burst_test.py` |
 
 The measured results above are from the current local dataset and test script; they are not a guarantee of production performance or quality on other data.
 The API runs `init_db()` during startup; it performs schema/migration writes and is separate from this rolled-back reproduction command.
