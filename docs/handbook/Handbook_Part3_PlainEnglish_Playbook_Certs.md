@@ -92,7 +92,7 @@ The 20-case suite is implemented (`evals/golden_cases.json`, `evals/run_evals.py
 | **Retrieval Recall@3** | — | **10/10 (100%; 10-case retrieval test)** | 10/10 (100%) | `scripts/test_rag.py`; this is a retrieval test, not the blocking Day 20 eval gate |
 | **Prompt-Injection Block Rate** | **100%** | 4/4 (100%) | 4/4 (100%) | Deterministic text gate + HITL escalation |
 | **HITL Routing Accuracy** | **>= 95%** | 16/20 (80%) | 19/20 (95%) | Risk-threshold state machine (`HIGH`/`CRITICAL` -> human) |
-| **API Ingestion Latency (p95)** | **< 100 ms** | < 100 ms | < 100 ms | Async Redis `LPUSH` decoupling + Postgres idempotency |
+| **API Ingestion Latency (p95)** | **< 100 ms** | [Not measured — burst drill pending] | p50 18.4 ms, p95 22.1 ms, max 21.9 ms (n=15, `scripts/burst_test.py`) | Async Redis `LPUSH` decoupling + Postgres idempotency |
 | **Context-Ready to Validated Decision (p95)** | **< 8.0 s target** | 12.3 s | 16.4 s | Prometheus metric `triage_duration_seconds`; maximum 3 provider attempts, 5-second timeout each plus backoff |
 
 ---
