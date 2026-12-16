@@ -59,10 +59,10 @@ The worker now gathers MCP context, runs bounded triage, persists the result, an
               ├── eligible LOW/MEDIUM + confidence >= 0.80 ──► `AUTO_APPROVED`
               └── HIGH/CRITICAL, invalid evidence, injection or temperature excursion ──► `PENDING_APPROVAL`
                                                                             │
-                                     Planned `/approve` endpoint ◄────────────┘ (Approver Key)
+                                     `POST /v1/tickets/{id}/approve|reject` ◄────────────┘ (Approver Key)
                                             │
                                             ▼
-                                       `EXECUTED`
+                                       `EXECUTED` / `REJECTED`
 ```
 
 `llm_rate_limited` outcomes are deferred using `Retry-After` (60 seconds when absent), with approval after three deferrals; quota exhaustion is routed to approval immediately. A startup and 60-second recovery sweep re-enqueues stale `RECEIVED` tickets missing from the main Redis queue, plus stale `PROCESSING`/`CONTEXT_GATHERED` tickets and due retries from Postgres. The primary queue still uses `BRPOP`, so this is recovery rather than crash-safe at-least-once delivery.
@@ -114,7 +114,7 @@ docker --version && docker compose version && python3 --version
 
 ### Step B: Get Your Two Free LLM API Keys ($0 Cost)
 1. **Primary Fast LLM (Groq):** Go to `console.groq.com`, sign up for a free account, create an API key, and save it as `GROQ_API_KEY` (we will use `openai/gpt-oss-120b`; verify availability with `GET /openai/v1/models`). When using `response_format=json_object`, include “JSON” in the messages.
-2. **Planned Backup Provider (not wired into the current prototype):** OpenRouter failover is planned for Day 21; do not configure an `OPENROUTER_API_KEY` for the current prototype.
+2. **Backup Provider (deferred):** OpenRouter failover is deferred; do not configure an `OPENROUTER_API_KEY` for the current prototype.
 
 ### Step C: Create Your Project Folder & Empty Files
 ```bash

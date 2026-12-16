@@ -33,10 +33,10 @@ The diagram is retained from the handbook as a target blueprint. Its `FastMCP` l
               ├── LOW/MEDIUM + confidence >= 0.80, no injection or temperature excursion ──► `AUTO_APPROVED`
               └── HIGH/CRITICAL, confidence < 0.80, injection or temperature excursion ──► `PENDING_APPROVAL`
                                                                             │
-                                     Planned `/approve` endpoint ◄────────────┘ (Approver Key)
+                                     `POST /v1/tickets/{id}/approve|reject` ◄────────────┘ (Approver Key)
                                             │
                                             ▼
-                                       `EXECUTED`
+                                       `EXECUTED` / `REJECTED`
 ```
 
 ## Verified results
@@ -44,7 +44,7 @@ The diagram is retained from the handbook as a target blueprint. Its `FastMCP` l
 | Result | Verified value | Reproduce it |
 |---|---:|---|
 | Hybrid SOP retrieval | Recall@3: **10/10 (100%)**; top-3 results had unique SOP IDs in **10/10 queries** | `docker compose exec -T api python scripts/test_rag.py` |
-| Offline triage checker | **14/14 groups, exit 0** | `docker compose exec -T api python scripts/check_triage.py` |
+| Offline triage checker | **15/15 groups, exit 0** | `docker compose exec -T api python scripts/check_triage.py` |
 | Indexed SOP chunks | **20** | `docker compose exec -T db psql -U postgres -d triage -c "SELECT COUNT(*) FROM sop_chunks;"` |
 | Embedding dimensions | **384** | `docker compose exec -T db psql -U postgres -d triage -c "SELECT MIN(vector_dims(embedding)), MAX(vector_dims(embedding)) FROM sop_chunks WHERE embedding IS NOT NULL;"` |
 | Hybrid ranking | pgvector cosine + PostgreSQL `ts_rank` full-text ranking combined with reciprocal-rank fusion (not BM25 proper) | `grep -nE "embedding <=>|ts_rank|rrf_score" app/rag.py` |
