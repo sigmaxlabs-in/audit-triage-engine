@@ -1904,6 +1904,81 @@ def check_context_injection_sanitized_not_routed():
     return "context injection spans redacted before the prompt; names recorded; routing unaffected"
 
 
+def check_corpus_hash_is_stable():
+    from app.rag import compute_corpus_hash
+
+    chunks = [
+        {"chunk_id": "SOP-101-S2", "content": "second section"},
+        {"chunk_id": "SOP-101-S1", "content": "first section"},
+    ]
+    first = compute_corpus_hash(chunks)
+    assert len(first) == 64
+    assert compute_corpus_hash(list(reversed(chunks))) == first
+    edited = [dict(chunk) for chunk in chunks]
+    edited[0]["content"] = "edited section"
+    assert compute_corpus_hash(edited) != first
+    renamed = [dict(chunk) for chunk in chunks]
+    renamed[0]["chunk_id"] = "SOP-102-S2"
+    assert compute_corpus_hash(renamed) != first
+    return "corpus hash is order-insensitive and content-sensitive"
+
+
+def check_worker_stamps_sop_version():
+    ticket_id = uuid.uuid4()
+    triage_data = {"severity": "LOW"}
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value.fetchone.return_value = {
+        "corpus_hash": (
+            "abcdef1234567890abcdef1234567890"
+            "abcdef1234567890abcdef1234567890"
+        )
+    }
+    with (
+        patch("workers.triage_worker.get_conn", return_value=conn),
+        patch("workers.triage_worker._update_triage_result"),
+        patch("workers.triage_worker.transition_ticket"),
+    ):
+        triage_worker._persist_routed_result(
+            ticket_id,
+            triage_data,
+            "AUTO_APPROVED",
+            "low_risk_high_confidence",
+            "ok",
+        )
+    assert triage_data["sop_version"] == "abcdef123456"
+
+    missing_data = {"severity": "LOW"}
+    conn_missing = MagicMock()
+    conn_missing.cursor.return_value.__enter__.return_value.fetchone.return_value = None
+    with (
+        patch("workers.triage_worker.get_conn", return_value=conn_missing),
+        patch("workers.triage_worker._update_triage_result"),
+        patch("workers.triage_worker.transition_ticket"),
+    ):
+        triage_worker._persist_routed_result(
+            ticket_id,
+            missing_data,
+            "AUTO_APPROVED",
+            "low_risk_high_confidence",
+            "ok",
+        )
+    assert missing_data["sop_version"] is None
+
+    deferred_data = {"triage_reason": "llm_rate_limited", "rate_limit_deferrals": 1}
+    deferred_conn = MagicMock()
+    deferred_conn.cursor.return_value.__enter__.return_value.fetchone.return_value = {
+        "corpus_hash": "1234567890abcdef"
+    }
+    with (
+        patch("workers.triage_worker.get_conn", return_value=deferred_conn),
+        patch("workers.triage_worker._update_triage_result"),
+        patch("workers.triage_worker.log_audit_event"),
+    ):
+        triage_worker._persist_deferred_result(ticket_id, deferred_data, 12.5)
+    assert deferred_data["sop_version"] == "1234567890ab"
+    return "worker stamps 12-char sop_version (null-safe) on persisted results"
+
+
 def main():
     run_group(1, "Strict decision schema", [
         ("string confidence rejected", lambda: check_schema_rejects("0.9")),
@@ -2053,6 +2128,11 @@ def main():
         ("reject fall-through raises 409", check_reject_fallthrough_raises),
         ("whitespace-only reason rejected", check_whitespace_reason_rejected),
         ("approve works without body", check_approve_no_body),
+    ])
+
+    run_group(16, "Day 22 SOP re-ingest & version stamp (offline)", [
+        ("corpus hash is stable and content-sensitive", check_corpus_hash_is_stable),
+        ("worker stamps sop_version on persisted results", check_worker_stamps_sop_version),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")

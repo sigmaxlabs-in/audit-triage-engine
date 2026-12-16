@@ -121,7 +121,8 @@ cp .env.example .env   # Add GROQ_API_KEY and OPENROUTER_API_KEY
 docker compose up -d --build
 
 # 3. Ingest SOP knowledge base; the 20-case Golden Eval Gate is implemented
-docker compose exec api python -c "from app.rag import ingest_sops; ingest_sops()"
+docker compose exec -T api python scripts/reingest_sops.py
+docker compose exec -T api python scripts/reingest_sops.py --check   # exit 0 = files match indexed corpus (1 = stale)
 docker compose exec api python evals/run_evals.py
 ```
 

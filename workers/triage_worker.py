@@ -23,6 +23,7 @@ from app.agent import (
     transition_ticket,
 )
 from app.db import get_conn, log_audit_event
+from app.rag import current_sop_version
 from app.metrics import (
     llm_validation_retries_total,
     tickets_total,
@@ -117,6 +118,7 @@ def _persist_deferred_result(
 ) -> None:
     conn = get_conn()
     try:
+        triage_data["sop_version"] = current_sop_version(conn)
         _update_triage_result(conn, ticket_id, triage_data, "CONTEXT_GATHERED")
         log_audit_event(
             conn,
@@ -147,6 +149,7 @@ def _persist_routed_result(
 ) -> None:
     conn = get_conn()
     try:
+        triage_data["sop_version"] = current_sop_version(conn)
         _update_triage_result(conn, ticket_id, triage_data, "CONTEXT_GATHERED")
         transition_ticket(
             conn,

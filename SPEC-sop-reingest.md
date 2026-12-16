@@ -1,6 +1,6 @@
 # Spec: SOP Re-Ingest & Version Stamp (`sop-reingest`)
 
-Status: DRAFT — awaiting human approval (no code written yet).
+Status: APPROVED — implemented 2026-12-16. Verified: `check_triage.py` 16/16, `test_rag.py` Recall@3 10/10 + re-ingest checks 3/3, live ticket persisted `sop_version=e365dd3fd24f`.
 
 ## Objective
 

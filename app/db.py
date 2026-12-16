@@ -188,6 +188,17 @@ def init_db():
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_sop_tsv ON sop_chunks USING GIN(tsv)"
             )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sop_versions (
+                    id BIGSERIAL PRIMARY KEY,
+                    corpus_hash TEXT NOT NULL,
+                    chunk_count INT NOT NULL,
+                    embedding_model TEXT NOT NULL,
+                    ingested_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                )
+                """
+            )
         conn.commit()
     finally:
         conn.close()

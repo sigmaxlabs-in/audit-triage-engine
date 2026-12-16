@@ -252,19 +252,36 @@ docker compose exec api python -c "from app.rag import parse_markdown_sops; chun
 1. Update `init_db()` in `app/db.py` to create the `sop_chunks` table:
    `chunk_id TEXT PRIMARY KEY`, `sop_id TEXT NOT NULL`, `section TEXT NOT NULL`, `content TEXT NOT NULL`, `embedding VECTOR(384)`, `tsv TSVECTOR`.
 2. Also add a GIN index for fast keyword search: `CREATE INDEX IF NOT EXISTS idx_sop_tsv ON sop_chunks USING GIN(tsv);`.
-3. In `app/rag.py`, initialize `embedder = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")`.
+3. In `app/rag.py`, load the embedder lazily through `get_embedder()` (creates `TextEmbedding(model_name="BAAI/bge-small-en-v1.5")` on first use). Lazy loading keeps the import cheap so offline checks never download the 384-dim model.
 4. Write `ingest_sops()`:
    * Call `chunks = parse_markdown_sops()`.
-   * Generate embeddings in one batch: `vectors = list(embedder.embed([c["content"] for c in chunks]))`.
+   * Generate embeddings in one batch: `vectors = list(get_embedder().embed([c["content"] for c in chunks]))`.
    * Loop through chunks + vectors and `INSERT INTO sop_chunks ... ON CONFLICT (chunk_id) DO UPDATE SET ...`, converting the vector to `vec.tolist()` and generating `to_tsvector('english', content)` inside SQL.
+5. Add a `sop_versions` table in `init_db()`: `id BIGSERIAL PRIMARY KEY`, `corpus_hash TEXT NOT NULL`, `chunk_count INT NOT NULL`, `embedding_model TEXT NOT NULL`, `ingested_at TIMESTAMPTZ NOT NULL DEFAULT now()`. (Day 9's "Updating SOPs Later" section below explains how it is filled.)
 
 #### 3. Done Check (5 Min)
 Run ingestion and check the row count in Postgres:
 ```bash
-docker compose exec api python -c "from app.rag import ingest_sops; ingest_sops(); print('Ingested!')"
-docker compose exec db psql -U postgres -d triage -c "SELECT COUNT(*) FROM sop_chunks;"
+docker compose exec -T api python scripts/reingest_sops.py
+docker compose exec -T db psql -U postgres -d triage -c "SELECT COUNT(*) FROM sop_chunks;"
 ```
-* **Pass Criteria:** Returns the exact count of parsed SOP chunks with zero errors.
+* **Pass Criteria:** The script prints one JSON line with `"status": "ingested"` and `chunk_count` equal to the parsed SOP chunk count; the SQL count matches; zero errors.
+
+#### 4. Updating SOPs Later (Re-Ingest + Version Stamp)
+* **Everyday Analogy:** Re-ingest is restocking a shelf: new/edited sections replace old copies, sections no longer in the files are thrown out, and a dated fingerprint label is written so anyone can say which shelf version was used.
+* `ingest_sops(force=False)` runs in **one transaction** under `pg_advisory_xact_lock` (so two runs cannot interleave):
+  1. Parse `docs/sops/*.md` and compute `compute_corpus_hash(chunks)` = sha256 over sorted `chunk_id:content` lines.
+  2. If the hash equals the latest `sop_versions.corpus_hash` and `force` is false, return `"status": "unchanged"` with **no embedding and no writes**.
+  3. Otherwise embed, upsert, `DELETE FROM sop_chunks WHERE chunk_id <> ALL(...)` (removes chunks from deleted sections or deleted files), and insert one `sop_versions` row (`corpus_hash`, `chunk_count`, `embedding_model`, `ingested_at`).
+* **Audit stamp:** the worker stores `triage_result.sop_version` = first 12 chars of the latest `corpus_hash` (null-safe) when it persists a triage result, so any decision can name the SOP corpus it used.
+* **One command, three modes** (`scripts/reingest_sops.py` prints a single-line JSON summary):
+  ```bash
+  docker compose exec -T api python scripts/reingest_sops.py           # sync if changed; exit 0
+  docker compose exec -T api python scripts/reingest_sops.py --check   # no writes; exit 0 fresh, 1 stale, 2 error
+  docker compose exec -T api python scripts/reingest_sops.py --force   # re-embed + version row even if unchanged
+  ```
+* **Automation hook (not built yet):** a file watcher, cron job, or CI step only needs to call this script — unchanged files do nothing, the advisory lock makes overlapping calls safe, and exit codes/JSON give the scheduler its signal. Today nothing runs automatically: if you edit an SOP and forget to re-run the script, the database keeps serving the old text (run `--check` to detect drift).
+* **Deliberately skipped:** per-chunk hashing to re-embed only changed sections (20 chunks embed in < 1 s; revisit above ~1000 chunks or 5 s). Note a full re-embed is what you want after changing `embedding_model`.
 
 ---
 

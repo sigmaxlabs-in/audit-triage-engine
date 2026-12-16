@@ -45,7 +45,8 @@ The diagram is retained from the handbook as a target blueprint. Its `FastMCP` l
 | Result | Verified value | Reproduce it |
 |---|---:|---|
 | Hybrid SOP retrieval | Recall@3: **10/10 (100%)**; top-3 results had unique SOP IDs in **10/10 queries** | `docker compose exec -T api python scripts/test_rag.py` |
-| Offline triage checker | **15/15 groups, exit 0** | `docker compose exec -T api python scripts/check_triage.py` |
+| SOP re-ingest & version stamp | **3/3 live checks**: stale chunk removed, unchanged re-run skips embedding/writes, `--check` exits 0 fresh / 1 stale; live ticket persisted `triage_result.sop_version` = 12-char `corpus_hash` prefix | `docker compose exec -T api python scripts/test_rag.py` |
+| Offline triage checker | **16/16 groups, exit 0** | `docker compose run --rm --no-deps -T api python scripts/check_triage.py` |
 | Indexed SOP chunks | **20** | `docker compose exec -T db psql -U postgres -d triage -c "SELECT COUNT(*) FROM sop_chunks;"` |
 | Embedding dimensions | **384** | `docker compose exec -T db psql -U postgres -d triage -c "SELECT MIN(vector_dims(embedding)), MAX(vector_dims(embedding)) FROM sop_chunks WHERE embedding IS NOT NULL;"` |
 | Hybrid ranking | pgvector cosine + PostgreSQL `ts_rank` full-text ranking combined with reciprocal-rank fusion (not BM25 proper) | `grep -nE "embedding <=>|ts_rank|rrf_score" app/rag.py` |
@@ -56,12 +57,8 @@ The diagram is retained from the handbook as a target blueprint. Its `FastMCP` l
 | Prometheus metrics | `tickets_total`, `triage_duration_seconds`, `llm_validation_retries_total`, `triage_abandoned_total` on worker `:9100` and API `:8000/metrics` | `curl -s localhost:9100/metrics \| grep -E "tickets_total|triage_duration_seconds_count"` |
 | Golden eval gate | Implemented: 20-case suite, runner, offline checks. Last **verified** pass: `run_report_4.md` (19/20 HITL 95%, 4/4 injection, 20/20 schema, 16/16 citation); that run predates PII masking, context sanitize, and failover. Latest run `run_report_5.md` (2026-12-16, Groq quota exhausted, every call served by `openrouter/free` fallback): 20/20 schema, 4/4 injection, 16/16 citation, **18/20 HITL (90%) FAIL** — `routine-103` got confidence 0.3 and `out_of_scope-1` got 0.9 from auto-routed free models (model variance); latency p50 27 s / p95 77 s on the fallback path. | `docker compose exec -T api python evals/run_evals.py` |
 | Approval endpoints | 403/404/409/422 guards verified; audit rows `PENDING_APPROVAL → EXECUTED|REJECTED`, actor=approver | `curl -X POST .../approve -H "X-API-Key: app-key-999" -d '{"note":"..."}'` |
-| Scoped MCP tools | `search_sop_policy`, `get_service_sla_stats`, `check_duplicate_tickets` | `docker compose exec -T api python -c "import asyncio; from app.mcp_server import mcp; print([tool.name for tool in asyncio.run(mcp.list_tools())])"` |
-| Duplicate context | **3 sampled of 18 matching billing tickets** | `docker compose exec -T api python -c "from app.mcp_server import check_duplicate_tickets; r=check_duplicate_tickets('billing'); print('sample:', len(r['open_tickets']), 'total:', r['matching_total'])"` |
-| Context audit trail | `PROCESSING → CONTEXT_GATHERED`, including cited SOP IDs and separate duplicate sample/total counts | `docker compose exec -T db psql -U postgres -d triage -c "SELECT from_state, to_state, actor, details FROM audit_events WHERE to_state='CONTEXT_GATHERED' ORDER BY seq DESC LIMIT 1;"` |
-| Audit event ordering | Identity-backed monotonic `seq`; insert path can be checked in a rolled-back transaction | `docker compose exec -T db psql -U postgres -d triage -c "BEGIN; INSERT INTO audit_events (event_id, ticket_id, from_state, to_state, actor, details) VALUES (gen_random_uuid(), NULL, 'PROBE', 'PROBE', 'probe', '{}'::jsonb) RETURNING seq; ROLLBACK;"` |
 | Burst intake latency | p50 37.3 ms, max 47.2 ms (n=15, `evals/burst_report.md`); max < 100 ms ⇒ p95 < 100 ms without extrapolation | `docker compose exec -T api python scripts/burst_test.py` |
-| CI offline gate | Python 3.12 · `scripts/check_triage.py` · 15/15 groups · proven to fail the build (commit `2e36aa7`, reverted `835e975`) | GitHub Actions tab |
+| CI offline gate | Python 3.12 · `scripts/check_triage.py` · 16/16 groups · proven to fail the build (commit `2e36aa7`, reverted `835e975`) | GitHub Actions tab |
 
 The measured results above are from the current local dataset and test script; they are not a guarantee of production performance or quality on other data.
 The API runs `init_db()` during startup; it performs schema/migration writes and is separate from this rolled-back reproduction command.
@@ -109,7 +106,7 @@ Requirements: Docker Compose and curl.
    docker compose up -d
    ```
 
-3. Ingest the SOP Markdown files into PostgreSQL: `docker compose exec -T api python -c "from app.rag import ingest_sops; ingest_sops()"`
+3. Ingest the SOP Markdown files into PostgreSQL: `docker compose exec -T api python scripts/reingest_sops.py`. Re-run this after editing `docs/sops/*.md`: it upserts current chunks, deletes chunks whose section or file is gone, and writes one `sop_versions` row when the corpus hash changes. Check freshness without writing: `docker compose exec -T api python scripts/reingest_sops.py --check` (exit 0 fresh, 1 stale, 2 error); `--force` re-embeds and records a version row even when unchanged.
 
 4. Submit a ticket. The API returns a `ticket_id` immediately; copy it for the next request.
 
@@ -148,11 +145,13 @@ Requirements: Docker Compose and curl.
 - **Transaction ownership:** `log_audit_event` inserts but does not commit; the calling operation controls the transaction boundary.
 - **Context-injection sanitization, not routing:** retrieved context (including other tickets' descriptions returned by `check_duplicate_tickets`) is scanned with `INJECTION_PATTERNS`; matched spans are replaced with `[REDACTED_CONTEXT_INJECTION:<name>]` before PII masking and prompt construction. Matched names are recorded on `TriageOutcome.context_injection` and persisted as `triage_result.context_injection`. Routing is deliberately unchanged by context matches: an earlier version routed these tickets to `PENDING_APPROVAL`, and a golden run showed one flagged ticket could poison every later ticket on the same `service_name` through the duplicate-check context (4 routine cases flipped to `PENDING_APPROVAL`). The ticket's own description is still scanned deterministically and still routes to approval (`prompt_injection:<names>`).
 - **Provider failover to OpenRouter:** `call_llm` tries Groq first (`openai/gpt-oss-120b`); if that raises `LLMTransportError` (429/quota, timeout, transport, 5xx, auth, terminal) or the primary key is missing, it retries the same request once against OpenRouter (`OPENROUTER_API_URL`, model `OPENROUTER_MODEL` default `openrouter/free`) when `OPENROUTER_API_KEY` is set. `llm_provider_failovers_total` counts failovers. If both providers fail, the surfaced error is the fallback's (so a bad fallback key is not hidden behind a Groq 429), with the primary reason noted in the message. The primary call keeps its 5-second timeout; the fallback call uses `OPENROUTER_TIMEOUT_SECONDS` (default 20 s) because free OpenRouter models are slower. Offline checks cover primary-429 fallback success (including both timeouts), both-fail reporting, and missing-primary-key fallback.
+- **SOP corpus sync + version stamp:** `ingest_sops()` syncs `sop_chunks` to `docs/sops` in one advisory-locked transaction: upsert current chunks, delete chunk IDs no longer parsed (removed sections/files), and insert a `sop_versions` row (`corpus_hash` = sha256 over sorted `chunk_id:content`, `chunk_count`, `embedding_model`, `ingested_at`) only when the hash changes or `--force` is passed. An unchanged re-run returns `unchanged` without embedding or writing. Triage persistence stamps `triage_result.sop_version` with the first 12 chars of the latest `corpus_hash` (null-safe), so a decision names the SOP corpus it used. `scripts/reingest_sops.py` is the automation seam: a watcher, cron job, or CI step can call it and read the single-line JSON summary plus exit codes (0 ok/fresh, 1 stale, 2 error); no scheduler is implemented. Per-chunk hashing to skip re-embedding only changed sections is skipped: 20 chunks embed in under a second; upgrade trigger is > ~1000 chunks or > 5 s embedding.
 - **PII masking at the LLM boundary:** `run_triage_with_retries` masks copies of the ticket and context before the outbound LLM payload is built; the original ticket and context are untouched (the worker still needs the raw description for routing). Masking counts are merged onto `TriageOutcome.masked` and copied into `triage_data["pii_masked"]` by the worker. Masking runs regardless of outcome, so a ticket that never reached the provider still reports its would-be mask counts.
 
 ## Deliberately not implemented yet
 
 - A dedicated read-only PostgreSQL role for the MCP server.
+- Automatic SOP re-ingest scheduling (watcher/cron/CI); `scripts/reingest_sops.py` is the plug point, and nothing runs automatically today.
 - Execution of `AUTO_APPROVED` tickets: `EXECUTED` is an FSM terminal for human approval only. `AUTO_APPROVED` tickets have no side effect to perform and are not transitioned further.
 
 These are roadmap items, not capabilities claimed by the current implementation.

@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 from typing import Dict, List
 
@@ -6,8 +7,18 @@ from pgvector.psycopg import register_vector
 
 from app.db import get_conn
 
+EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
+_INGEST_LOCK_KEY = 424242
 
-embedder = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")
+_embedder: TextEmbedding | None = None
+
+
+def get_embedder() -> TextEmbedding:
+    """Load the local embedding model on first use so imports stay cheap."""
+    global _embedder
+    if _embedder is None:
+        _embedder = TextEmbedding(model_name=EMBEDDING_MODEL)
+    return _embedder
 
 
 def parse_markdown_sops(folder_path: str = "docs/sops") -> List[Dict]:
@@ -36,29 +47,65 @@ def parse_markdown_sops(folder_path: str = "docs/sops") -> List[Dict]:
     return chunks
 
 
-def ingest_sops():
+def compute_corpus_hash(chunks: List[Dict]) -> str:
+    """Fingerprint the parsed corpus so unchanged re-ingests can be skipped."""
+    lines = sorted(f"{chunk['chunk_id']}:{chunk['content']}" for chunk in chunks)
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+
+
+def current_sop_version(conn) -> str | None:
+    """Return the short version stamp of the live SOP corpus, if one exists."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT corpus_hash FROM sop_versions ORDER BY id DESC LIMIT 1"
+        )
+        row = cur.fetchone()
+    return row["corpus_hash"][:12] if row else None
+
+
+def ingest_sops(*, force: bool = False) -> Dict:
+    """Sync sop_chunks with docs/sops and record a version row when changed."""
     chunks = parse_markdown_sops()
     if not chunks:
-        print("No chunks found")
-        return
+        raise ValueError("No SOP chunks found; refusing to ingest")
 
-    texts = [chunk["content"] for chunk in chunks]
-    vectors = list(embedder.embed(texts))
-    if len(vectors) != len(chunks):
-        raise ValueError(
-            f"Expected {len(chunks)} embeddings, received {len(vectors)}"
-        )
-
-    for chunk, vector in zip(chunks, vectors, strict=True):
-        if len(vector) != 384:
-            raise ValueError(
-                f"Expected a 384-dimensional embedding for {chunk['chunk_id']}, "
-                f"received {len(vector)} dimensions"
-            )
+    corpus_hash = compute_corpus_hash(chunks)
 
     conn = get_conn()
     try:
         register_vector(conn)
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (_INGEST_LOCK_KEY,))
+            cur.execute(
+                "SELECT corpus_hash FROM sop_versions ORDER BY id DESC LIMIT 1"
+            )
+            row = cur.fetchone()
+
+        previous_hash = row["corpus_hash"] if row else None
+        if previous_hash == corpus_hash and not force:
+            conn.rollback()
+            return {
+                "status": "unchanged",
+                "corpus_hash": corpus_hash,
+                "previous_hash": previous_hash,
+                "chunk_count": len(chunks),
+                "embedded": False,
+            }
+
+        texts = [chunk["content"] for chunk in chunks]
+        vectors = list(get_embedder().embed(texts))
+        if len(vectors) != len(chunks):
+            raise ValueError(
+                f"Expected {len(chunks)} embeddings, received {len(vectors)}"
+            )
+
+        for chunk, vector in zip(chunks, vectors, strict=True):
+            if len(vector) != 384:
+                raise ValueError(
+                    f"Expected a 384-dimensional embedding for {chunk['chunk_id']}, "
+                    f"received {len(vector)} dimensions"
+                )
+
         with conn.cursor() as cur:
             for chunk, vector in zip(chunks, vectors, strict=True):
                 cur.execute(
@@ -82,8 +129,26 @@ def ingest_sops():
                         chunk["content"],
                     ),
                 )
+            cur.execute(
+                "DELETE FROM sop_chunks WHERE chunk_id <> ALL(%s)",
+                ([chunk["chunk_id"] for chunk in chunks],),
+            )
+            cur.execute(
+                """
+                INSERT INTO sop_versions
+                    (corpus_hash, chunk_count, embedding_model)
+                VALUES (%s, %s, %s)
+                """,
+                (corpus_hash, len(chunks), EMBEDDING_MODEL),
+            )
         conn.commit()
-        print(f"Ingested {len(chunks)} chunks")
+        return {
+            "status": "ingested",
+            "corpus_hash": corpus_hash,
+            "previous_hash": previous_hash,
+            "chunk_count": len(chunks),
+            "embedded": True,
+        }
     except Exception:
         conn.rollback()
         raise
@@ -92,7 +157,7 @@ def ingest_sops():
 
 
 def hybrid_search(query: str, top_k: int = 3) -> List[Dict]:
-    q_vec = list(embedder.embed([query]))[0].tolist()
+    q_vec = list(get_embedder().embed([query]))[0].tolist()
     sql = """
         WITH vec_search AS (
             SELECT chunk_id,
