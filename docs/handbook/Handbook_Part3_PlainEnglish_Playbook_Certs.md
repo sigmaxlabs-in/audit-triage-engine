@@ -61,9 +61,10 @@ The worker now gathers context, runs bounded triage, persists the result, and ro
 [FastAPI Gateway (:8000)] ──► [PostgreSQL (:5432): tickets + append-only audit_events]
       │
       └──► LPUSH ticket_id ──► [Redis Queue (:6379)]
-                                     │  BRPOP ticket_id
+                                     │  BLMOVE triage_queue → triage_processing (RIGHT → LEFT)
                                      ▼
                              [Python Triage Worker]
+                                └──► LREM after `process_ticket` returns
                                 ├──► Calls [Local MCPServer (stdio)]:
                                 │      1. search_sop_policy (pgvector + tsvector RRF)
                                 │      2. get_service_sla_stats (Postgres SQL)
@@ -77,7 +78,7 @@ The worker now gathers context, runs bounded triage, persists the result, and ro
                                            POST /v1/tickets/{id}/approve|reject ◄───────┘ (Approver RBAC)
 ```
 
-`llm_rate_limited` outcomes are deferred using `Retry-After` (60 seconds when absent) and routed to approval after three deferrals; quota exhaustion routes to approval immediately. A startup and 60-second recovery sweep re-enqueues stale `RECEIVED` tickets missing from the main Redis queue, plus stale `PROCESSING`/`CONTEXT_GATHERED` tickets and due retries from Postgres. Because the primary queue still uses `BRPOP`, this is recovery rather than crash-safe at-least-once delivery.
+`llm_rate_limited` outcomes are deferred using `Retry-After` (60 seconds when absent) and routed to approval after three deferrals; quota exhaustion routes to approval immediately. Queue delivery is at-least-once: `BLMOVE` moves the ID from `triage_queue` to `triage_processing`, and `LREM` acknowledges it only after `process_ticket` returns. A mid-processing crash leaves the ID on the processing list; once a worker is running again, the 60-second sweep requeues stale non-terminal work after the five-minute threshold (up to roughly six minutes from last activity). If processing committed before the worker stopped, a running sweep removes the terminal entry within 60 seconds, or the startup sweep removes it after restart. Already-queued IDs are not duplicated. Redelivery can repeat provider calls, while terminal-state checks make completed-ticket delivery a no-op. Recovery pauses while the worker is down; this is not exactly-once delivery.
 
 ---
 
@@ -166,8 +167,8 @@ Keep these three stories ready—pick the one that matches the interviewer sitti
 * **Focus:** Redis queues, idempotency keys, state transitions, observability, and provider failover.
 * **Situation:** *"Synchronous AI endpoints break under real operational bursts—multi-second LLM calls cause HTTP timeouts, network retries create duplicate tickets, and free-tier rate limits (`HTTP 429`) drop alerts."*
 * **Task:** *"I separated ticket intake from background processing using FastAPI, PostgreSQL, and Redis."*
-* **Action:** *"The API uses `Idempotency-Key` with a PostgreSQL uniqueness constraint and queues tickets with Redis `LPUSH`. The worker uses `BRPOP`, runs context retrieval and triage, and defers provider rate limits using `Retry-After`; Prometheus instrumentation is implemented (`/metrics` on API, `:9100` on worker); OpenRouter failover is deferred."*
-* **Result:** *"The API and triage path are implemented with measured outcomes: 19/20 HITL (95%), 4/4 injection block, 20/20 schema, 16/16 citation recall. Crash-safe at-least-once queue delivery remains planned."*
+* **Action:** *"The API uses `Idempotency-Key` with a PostgreSQL uniqueness constraint and queues tickets with Redis `LPUSH`. The worker uses `BLMOVE` to move IDs from `triage_queue` to `triage_processing`, runs context retrieval and triage, and `LREM`s only after `process_ticket` returns; provider rate limits are deferred using `Retry-After`. Prometheus instrumentation is implemented (`/metrics` on API, `:9100` on worker); OpenRouter failover is deferred."*
+* **Result:** *"The API and triage path are implemented with measured outcomes: 19/20 HITL (95%), 4/4 injection block, 20/20 schema, 16/16 citation recall. Queue delivery is at-least-once, with recovery after the five-minute stale threshold plus the next 60-second sweep; recovery pauses while the worker is down."*
 
 ---
 

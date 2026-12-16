@@ -159,7 +159,7 @@
    * Run a startup and 60-second recovery sweep: re-enqueue `RECEIVED` tickets missing from the main Redis queue and `PROCESSING`/`CONTEXT_GATHERED` tickets stuck for five minutes; re-enqueue persisted rate-limit retries only after their due time.
 2. Catch a ticket-level exception, log it, and transition the ticket to `FAILED` when its current state permits; keep the worker loop alive for later tickets.
 
-**Implementation status:** The worker runs this flow; offline checks cover original-description routing, the three-deferral cap, and stale-ticket recovery. The recovery sweep repairs lost Redis queue state, but `BRPOP` remains at-most-once between sweeps; a reliable processing-list/acknowledgement queue remains a later task.
+**Implementation status:** The original Day 18 `BRPOP` flow was superseded on Day 24. The worker now uses `BLMOVE` to move IDs from `triage_queue` to `triage_processing`, then `LREM`s only after `process_ticket` returns. The sweep removes terminal or malformed orphans and requeues stale active work after a five-minute threshold plus the next 60-second sweep; an ID already in the main queue is not duplicated. Recovery pauses while the worker is down, and concurrent-worker behavior has not been tested.
 
 ### 3. 5-Minute Done Check
 * Rebuild and restart (`docker compose up -d --build`), submit 3 diverse tickets via `http://localhost:8000/docs` (1 routine low-risk request, 1 high-severity cold-chain excursion, 1 vague request), and call `GET /v1/tickets/{id}` on each to verify their complete `audit_events` history.
@@ -228,7 +228,7 @@
 
 ### 1. 15-Minute Plain-English Mini-Lesson
 * **Everyday Analogy:** Before opening a bridge to traffic, engineers drive 10 heavy trucks across it at once to verify nothing bends or cracks. Sending a **15-ticket burst** proves your Redis queue absorbs sudden traffic spikes smoothly without timing out FastAPI or crashing Postgres.
-* **Failure-handling debt to address in this drill:** the current worker uses `BRPOP`, which removes a ticket before processing. A worker crash after pop can strand a ticket in `RECEIVED`. Test an at-least-once queue using `BRPOPLPUSH` or `LMOVE` to a processing list, acknowledge only after the database commit, and add visibility for tickets stuck in `RECEIVED` for more than five minutes.
+* **Historical failure-handling debt (resolved on Day 24):** the original worker used `BRPOP`, which removed a ticket before processing. A worker crash after pop could strand a ticket until recovery. The current worker uses `BLMOVE` to a processing list and acknowledges after `process_ticket` returns; the recovery sweep requeues stale active work. This is at-least-once, not exactly-once, and concurrent-worker behavior remains untested.
 
 ### 2. 40-Minute Step-by-Step Build (`scripts/burst_test.py` & `docs/ARCHITECTURE.md`)
 1. Write a 20-line script `scripts/burst_test.py` using `httpx` that fires 15 tickets rapidly at `POST /v1/tickets` and prints the ingestion response time for each (verifying all 15 accept in `< 100 ms`).

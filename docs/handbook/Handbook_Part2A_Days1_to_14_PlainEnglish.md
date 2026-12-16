@@ -169,6 +169,8 @@ curl -s -X POST http://localhost:8000/v1/tickets -H "Content-Type: application/j
 
 ### Day 6: Decoupling Slow AI Work with a Redis Queue (`LPUSH` / `BRPOP`)
 
+**Historical note:** This describes the original implementation; it was superseded by `BLMOVE` on Day 24.
+
 #### 1. Plain-English Mini-Lesson (15 Min)
 * **Everyday Analogy:** Imagine a busy coffee shop. The cashier (`FastAPI`) does **not** grind beans and steam milk while the next customer waits in line—they write the order on a cup, put it on the counter rail (`Redis Queue`), and hand you a token in 1 second. Meanwhile, the barista (`Worker`) picks cups off the rail one by one and makes the drinks in the background.
 * **Redis Queue Commands:**

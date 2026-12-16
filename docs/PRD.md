@@ -20,7 +20,7 @@ Before writing a single line of code, read this table once. Every "scary" engine
 | **PostgreSQL (`tickets` table)** | **Live order board** | Stores every ticket's current status (`RECEIVED`, `PENDING_APPROVAL`, `EXECUTED`) and final AI triage result. |
 | **Append-Only Audit Log** | **Bank passbook** | A separate database table (`audit_events`) where we only *add* new lines at the bottom—never edit or erase old lines—so compliance auditors see every step. |
 | **Idempotency Key** | **Duplicate-receipt blocker** | A unique ID sent by the caller (`Idempotency-Key: req-123`). If bad Wi-Fi makes them send the same ticket twice, we return the first ticket instead of creating a duplicate. |
-| **Redis Queue (`LPUSH` / `BRPOP`)** | **Kitchen ticket spike** | AI takes 2–3 seconds to think. Instead of making the user wait, the API drops the `ticket_id` onto Redis in 2 milliseconds, and a background worker picks it up right away. |
+| **Redis Queue (`LPUSH` / `BLMOVE` / `LREM`)** | **Kitchen ticket spike** | The API drops the `ticket_id` into `triage_queue`; the worker atomically moves the oldest ID into `triage_processing` and acknowledges it only after processing returns. |
 | **Hybrid Search (`pgvector` + PostgreSQL full-text search)** | **Librarian using both Index + Meaning** | Combines exact keyword matching (finds `"SOP-202"` even if phrasing differs) with meaning matching (knows `"too warm"` means `"temperature excursion"`). |
 | **MCP SDK (`MCPServer`)** | **USB-C port for AI tools** | The prototype exposes three narrow, read-only tools (`search_sop_policy`, `get_service_sla_stats`, `check_duplicate_tickets`). |
 | **Finite State Machine (FSM)** | **Board game with strict arrows** | Forces every ticket along legal paths (`RECEIVED -> CONTEXT_GATHERED -> TRIAGED -> PENDING_APPROVAL/AUTO_APPROVED`). The AI cannot jump straight to `EXECUTED`. |
@@ -43,8 +43,9 @@ The worker now gathers MCP context, runs bounded triage, persists the result, an
        ├──► Save ticket to Postgres (`tickets` table) + write "RECEIVED" to `audit_events`
        └──► Drop `ticket_id` onto Redis Queue (`LPUSH`) & return receipt ID in < 100ms!
                                      │
-                                     ▼  Background Worker picks up `ticket_id` (`BRPOP`)
+                                     ▼  Worker `BLMOVE`s `ticket_id` from `triage_queue` to `triage_processing` (RIGHT → LEFT)
 [3. Python Triage Worker]
+       │  `LREM`s the processing entry only after `process_ticket` returns
        │
        ├──► Calls 3 Read-Only MCP Tools (`MCPServer`):
        │      • Tool 1: `search_sop_policy` (Hybrid search over indexed SOPs)
@@ -65,7 +66,7 @@ The worker now gathers MCP context, runs bounded triage, persists the result, an
                                        `EXECUTED` / `REJECTED`
 ```
 
-`llm_rate_limited` outcomes are deferred using `Retry-After` (60 seconds when absent), with approval after three deferrals; quota exhaustion is routed to approval immediately. A startup and 60-second recovery sweep re-enqueues stale `RECEIVED` tickets missing from the main Redis queue, plus stale `PROCESSING`/`CONTEXT_GATHERED` tickets and due retries from Postgres. The primary queue still uses `BRPOP`, so this is recovery rather than crash-safe at-least-once delivery.
+`llm_rate_limited` outcomes are deferred using `Retry-After` (60 seconds when absent), with approval after three deferrals; quota exhaustion is routed to approval immediately. Queue delivery is at-least-once: `BLMOVE` moves the ID from `triage_queue` to `triage_processing`, and `LREM` acknowledges it only after `process_ticket` returns. A mid-processing crash leaves the ID on the processing list; once a worker is running again, the 60-second sweep requeues stale non-terminal work after the five-minute threshold (up to roughly six minutes from last activity). If processing committed before the worker stopped, a running sweep removes the terminal entry within 60 seconds, or the startup sweep removes it after restart. Already-queued IDs are not duplicated. Redelivery can repeat provider calls, while terminal-state checks make completed-ticket delivery a no-op. Recovery pauses while the worker is down; this is not exactly-once delivery.
 
 ---
 

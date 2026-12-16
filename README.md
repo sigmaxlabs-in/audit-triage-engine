@@ -17,8 +17,9 @@ The diagram is retained from the handbook as a target blueprint. Its `FastMCP` l
        ├──► Save ticket to Postgres (`tickets` table) + write "RECEIVED" to `audit_events`
        └──► Drop `ticket_id` onto Redis Queue (`LPUSH`) & return receipt ID in < 100ms!
                                      │
-                                     ▼  Background Worker picks up `ticket_id` (`BRPOP`)
+                                     ▼  Worker `BLMOVE`s `ticket_id` from `triage_queue` to `triage_processing` (RIGHT → LEFT)
 [3. Python Triage Worker]
+       │  `LREM`s the processing entry only after `process_ticket` returns
        │
        ├──► Calls 3 Read-Only MCP Tools (`MCPServer`):
        │      • Tool 1: `search_sop_policy` (Hybrid search over indexed SOPs)
@@ -94,7 +95,7 @@ Run the opt-in measurement with `docker compose exec -T api python scripts/measu
 ### Parked findings — Day 17/18/20
 
 - **Approval lifecycle:** The worker routes to `AUTO_APPROVED` or `PENDING_APPROVAL` with an audited reason. `POST /v1/tickets/{id}/approve` and `POST /v1/tickets/{id}/reject` are implemented with `require_approver` role auth, optional `note` / required `reason`, 403/404/409/422 guards, and audit trail (`actor=approver`).
-- **Queue recovery (Day 21):** The worker defers `llm_rate_limited` tickets using a Redis sorted set and `Retry-After` (60 seconds if the header is absent), then routes to approval after three deferrals. A startup and 60-second recovery sweep re-enqueues stale `RECEIVED` tickets missing from the main Redis queue, plus stale `PROCESSING`/`CONTEXT_GATHERED` tickets and due retries from Postgres. The primary queue still uses `BRPOP`, so this is recovery rather than crash-safe at-least-once delivery.
+- **Queue recovery (Day 21/24):** The worker defers `llm_rate_limited` tickets using a Redis sorted set and `Retry-After` (60 seconds if the header is absent), then routes to approval after three deferrals. `BLMOVE` moves each ID from `triage_queue` to `triage_processing`; the worker `LREM`s it only after `process_ticket` returns. A mid-processing crash leaves the ID on the processing list; once a worker is running again, the 60-second sweep requeues stale non-terminal work after the five-minute stale threshold (up to roughly six minutes from last activity). If processing committed before the worker stopped, a running sweep removes the terminal entry within 60 seconds, or the startup sweep removes it after restart. Already-queued IDs are not duplicated. Redelivery can repeat provider calls, while terminal-state checks make completed-ticket delivery a no-op. Recovery pauses while the worker is down; this is at-least-once delivery, not exactly-once.
 - **Severity consistency (Day 20):** Severity has been phrasing-sensitive for the same 9 °C excursion (MEDIUM vs HIGH). `temperature=0` addresses sampling variation; paired golden cases should also supply duration so the remaining policy ambiguity is tested consistently.
 
 ## Run locally
@@ -148,7 +149,6 @@ Requirements: Docker Compose and curl.
 
 ## Deliberately not implemented yet
 
-- At-least-once queue delivery: current `BRPOP` is at-most-once, so a worker crash after pop can strand a ticket in `RECEIVED`. Future work should move items to a processing list (`BRPOPLPUSH`/`LMOVE`), acknowledge after commit, and add visibility for tickets stuck in `RECEIVED`.
 - A dedicated read-only PostgreSQL role for the MCP server.
 - Execution of `AUTO_APPROVED` tickets: `EXECUTED` is an FSM terminal for human approval only. `AUTO_APPROVED` tickets have no side effect to perform and are not transitioned further.
 
