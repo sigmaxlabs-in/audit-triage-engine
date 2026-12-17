@@ -1,12 +1,12 @@
 [step] load console
-[cases] 20 rows, report summary, service dropdown, no embedded keys
+[cases] 20 rows, report run_report_8.md, service dropdown, no embedded keys
 [step] open recorded case in inspector
 [step] API tester: health + metrics + six endpoints listed
 [api tester] health 200, metrics 200 with triage metrics
 [step] save keys for the tab
 [keys] stored in sessionStorage; Close button and Escape dismiss panel
 [step] live submit from composer (waits for worker, up to ~195 s)
-[live submit] Ticket 83ee2256-6029-456d-a546-535fe002fb52 routed to PENDING_APPROVAL in 6 s.
+[live submit] Ticket d5871ffa-42da-40be-b966-4a38f3cd87a6 routed to PENDING_APPROVAL in 8 s.
 [step] load existing PENDING_APPROVAL ticket and approve in one click
 [approve] PENDING_APPROVAL -> EXECUTED, audit events +1
 [step] load second PENDING_APPROVAL ticket and reject with required reason
@@ -20,10 +20,11 @@ SUMMARY {
   "url": "http://localhost:8000/console",
   "liveSubmitRequested": true,
   "liveSubmit": "routed",
-  "approveTicketId": "14fdc1d9-ff45-469c-87ec-3e7dc5c44eb9",
-  "rejectTicketId": "a5928ab6-10d7-4def-afca-c2048bdf4628",
-  "liveTicketId": "83ee2256-6029-456d-a546-535fe002fb52",
-  "liveStatusText": "Ticket 83ee2256-6029-456d-a546-535fe002fb52 routed to PENDING_APPROVAL in 6 s.",
+  "approveTicketId": "5d32feb0-3cce-4f45-8a89-7bcc7a5b88d8",
+  "rejectTicketId": "afbb73b1-aec7-4746-821e-57747b8cf6cc",
+  "reportName": "run_report_8.md",
+  "liveTicketId": "d5871ffa-42da-40be-b966-4a38f3cd87a6",
+  "liveStatusText": "Ticket d5871ffa-42da-40be-b966-4a38f3cd87a6 routed to PENDING_APPROVAL in 8 s.",
   "approved": true,
   "approveEventsAdded": 1,
   "rejected": true,

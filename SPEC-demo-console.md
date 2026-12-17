@@ -42,20 +42,20 @@ Give an interviewer/tester one calm page to (a) see the 20 golden cases and the 
   - `GET /console` registered outside schema with no auth dependency;
   - handler injects golden cases + report and never embeds configured keys;
   - all 6 API endpoints listed, 3 tabs, `sessionStorage` only, no external assets;
-  - latest report parsed (20 rows, 5 metrics), UI controls present, service dropdown has exactly the 10 canonical options, keys Close/Escape present.
+  - latest report parsed (`run_report_8.md`, 20 rows, 5 metrics), UI controls present, service dropdown has exactly the 10 canonical options, keys Close/Escape present.
 - Playwright final run (`docs/console/test-run.log`):
-  - 20 case rows / 4 group headers, `run_report_6.md` summary;
+  - 20 case rows / 4 group headers, `run_report_8.md` summary (20/20 schema, 19/20 HITL);
   - service name is a `SELECT` with 10 canonical options; freezer chip selects `cold-storage`, routine chip selects `quality`;
   - keys saved to `sessionStorage` (not served HTML); **Close** and **Esc** dismiss the panel and return focus to the toggle;
   - `/health` 200, `/metrics` 200 with `triage_duration_seconds`;
-  - live composer submit `83ee2256-6029-456d-a546-535fe002fb52` routed `PENDING_APPROVAL` in 6 s;
-  - approve `14fdc1d9-ff45-469c-87ec-3e7dc5c44eb9`: `PENDING_APPROVAL → EXECUTED`, audit events +1;
-  - reject `a5928ab6-10d7-4def-afca-c2048bdf4628`: empty reason blocked, then `PENDING_APPROVAL → REJECTED` audited;
+  - live composer submit `d5871ffa-42da-40be-b966-4a38f3cd87a6` routed `PENDING_APPROVAL` in 8 s;
+  - approve `5d32feb0-3cce-4f45-8a89-7bcc7a5b88d8`: `PENDING_APPROVAL → EXECUTED`, audit events +1;
+  - reject `afbb73b1-aec7-4746-821e-57747b8cf6cc`: empty reason blocked, then `PENDING_APPROVAL → REJECTED` audited;
   - API tester `GET /v1/tickets/{id}` 200;
   - mobile 390×844: no page-level horizontal overflow;
   - 0 console/page errors.
-- Earlier runs on the same code path also demonstrated `AUTO_APPROVED` live routing in 4 s and the 2026-12-16 run (`535e7216-…`, approve `ca4a9f8b-…`, reject `5f56cfe9-…`).
-- Test-time DB side effects: created live tickets (`83ee2256-…`, `535e7216-…`, earlier `ff55b08a-…`) and transitioned four old pending test tickets (`14fdc1d9-…` and `ca4a9f8b-…` → EXECUTED; `a5928ab6-…` and `5f56cfe9-…` → REJECTED).
+- Earlier runs on the same code path also demonstrated `AUTO_APPROVED` live routing in 4 s, the earlier 2026-12-17 run (`83ee2256-…`, approve `14fdc1d9-…`, reject `a5928ab6-…`), and the 2026-12-16 run (`535e7216-…`, approve `ca4a9f8b-…`, reject `5f56cfe9-…`).
+- Test-time DB side effects: created live tickets (`d5871ffa-…`, `83ee2256-…`, `535e7216-…`, earlier `ff55b08a-…`) and transitioned six old pending test tickets (`5d32feb0-…`, `14fdc1d9-…`, `ca4a9f8b-…` → EXECUTED; `afbb73b1-…`, `a5928ab6-…`, `5f56cfe9-…` → REJECTED).
 
 ## Done Check
 

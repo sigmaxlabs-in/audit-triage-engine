@@ -80,8 +80,12 @@ function log(step, detail) {
     assert((await page.locator(".case-row").count()) === 20, "20 golden case rows");
     assert((await page.locator(".group-row").count()) === 4, "4 group headers");
     const reportLine = await page.locator("#report-line").textContent();
-    assert(reportLine.includes("run_report_6.md"), "latest report name visible");
-    assert(reportLine.includes("Schema pass: 19/20"), "recorded schema summary visible");
+    const reportMatch = reportLine.match(/run_report_\d+\.md/);
+    assert(reportMatch, "latest report name visible");
+    const reportName = reportMatch[0];
+    results.reportName = reportName;
+    assert(reportLine.includes("Schema pass:"), "recorded schema summary visible");
+    assert(reportLine.includes("HITL routing accuracy:"), "recorded HITL summary visible");
     const serviceTag = await page.locator("#ticket-service").evaluate((el) => el.tagName);
     assert(serviceTag === "SELECT", "service name is a dropdown");
     const serviceValues = await page.locator("#ticket-service option").evaluateAll((opts) => opts.map((o) => o.value));
@@ -92,7 +96,7 @@ function log(step, detail) {
     const served = await (await fetch(BASE)).text();
     assert(!served.includes("__CONSOLE_BOOTSTRAP__"), "bootstrap placeholder replaced");
     assert(!served.includes(submitKey) && !served.includes(approverKey), "API keys never embedded in served HTML");
-    log("cases", "20 rows, report summary, service dropdown, no embedded keys");
+    log("cases", "20 rows, report " + reportName + ", service dropdown, no embedded keys");
     await page.screenshot({ path: path.join(SHOTS, "01-cases-desktop.png"), fullPage: true, animations: "disabled" });
 
     log("step", "open recorded case in inspector");

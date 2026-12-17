@@ -84,7 +84,7 @@ The worker now gathers context, runs bounded triage, persists the result, and ro
 
 ## 3. Evaluation Benchmarks (20-Case Golden Gate)
 
-The 20-case suite is implemented (`evals/golden_cases.json`, `evals/run_evals.py`). The blocking CI check is not implemented (runner is invoked manually). Results below are measured outcomes from `evals/run_report_4.md`:
+The 20-case suite is implemented (`evals/golden_cases.json`, `evals/run_evals.py`). The blocking CI check is not implemented (runner is invoked manually). Results below are measured outcomes from `evals/run_report_8.md` (2026-12-17); the single HITL miss (`out_of_scope-1`) is the documented model-reported-confidence residual risk:
 
 | Metric | Target SLA | Baseline Run | Final Tuned Run | How It Is Enforced |
 | :--- | :---: | :---: | :---: | :--- |
