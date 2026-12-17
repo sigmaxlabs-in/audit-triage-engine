@@ -199,6 +199,32 @@ def init_db():
                 )
                 """
             )
+            # Create the append-only guard after any legacy seq backfill so
+            # migrations can still repair old rows, then keep it idempotent.
+            cur.execute(
+                """
+                CREATE OR REPLACE FUNCTION prevent_audit_events_mutation()
+                RETURNS trigger
+                LANGUAGE plpgsql
+                AS $$
+                BEGIN
+                    RAISE EXCEPTION
+                        'audit_events is append-only; % is not allowed', TG_OP;
+                END;
+                $$
+                """
+            )
+            cur.execute(
+                "DROP TRIGGER IF EXISTS audit_events_append_only ON audit_events"
+            )
+            cur.execute(
+                """
+                CREATE TRIGGER audit_events_append_only
+                BEFORE UPDATE OR DELETE ON audit_events
+                FOR EACH ROW
+                EXECUTE FUNCTION prevent_audit_events_mutation()
+                """
+            )
         conn.commit()
     finally:
         conn.close()

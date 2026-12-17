@@ -90,6 +90,7 @@ class TriageDecision(BaseModel):
     reasoning: str
     recommended_action: str
     confidence_score: float = Field(ge=0.0, le=1.0)
+    in_scope: bool
 
 
 @dataclass(frozen=True)
@@ -307,15 +308,19 @@ def _triage_messages(
     system_prompt = (
         "You are a ticket triage assistant for regulated GxP operations. "
         "Return a JSON object with exactly category, severity, cited_sop_ids, "
-        "reasoning, recommended_action, and confidence_score. "
+        "reasoning, recommended_action, confidence_score, and in_scope. "
         "severity must be LOW, MEDIUM, HIGH, or CRITICAL; "
+        "in_scope must be true only when at least one retrieved SOP directly "
+        "addresses the ticket's request; a tangential or unrelated policy does not "
+        "make the request in scope. "
         "confidence_score must be a number from 0 to 1 representing your confidence "
         "that the retrieved SOP evidence actually supports the classification. "
         "Return raw JSON only, without Markdown fences. "
         "Cite only SOP IDs in the provided evidence. "
         "If none of the retrieved SOPs actually addresses the request — do not "
-        "stretch an unrelated SOP to fit — set confidence_score below 0.5 while "
-        "still citing the SOP IDs you considered so the decision stays schema-valid. "
+        "stretch an unrelated SOP to fit — set in_scope to false and "
+        "confidence_score below 0.5 while still citing the SOP IDs you considered "
+        "so the decision stays schema-valid. "
         "Include at least one citation when the evidence supports the recommendation."
     )
     user_prompt = json.dumps(
@@ -650,6 +655,7 @@ def decide_next_state(
     severity = triage_data.get("severity")
     confidence = triage_data.get("confidence_score")
     cited_sop_ids = triage_data.get("cited_sop_ids")
+    in_scope = triage_data.get("in_scope")
     reasons: list[str] = []
 
     if not isinstance(ticket_text, str):
@@ -672,6 +678,10 @@ def decide_next_state(
 
     if triage_data.get("tool_errors"):
         reasons.append("tool_errors")
+    if not isinstance(in_scope, bool):
+        reasons.append("invalid_in_scope")
+    elif in_scope is False:
+        reasons.append("out_of_scope")
     if severity not in ("LOW", "MEDIUM", "HIGH", "CRITICAL"):
         reasons.append("invalid_severity")
     if severity in ("HIGH", "CRITICAL"):

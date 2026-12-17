@@ -1001,6 +1001,7 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
       : "not recorded";
     const ctxInj = Array.isArray(tr.context_injection) && tr.context_injection.length ? tr.context_injection.join(", ") : "none";
     const confidence = typeof tr.confidence_score === "number" ? tr.confidence_score.toFixed(2) : "—";
+    const inScope = tr.in_scope === true ? "yes" : tr.in_scope === false ? "no" : "not recorded";
 
     const decisionHtml = (tr.severity || tr.reasoning) ? (
       '<dl class="facts">' +
@@ -1008,6 +1009,7 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
       '<div><dt>Routed</dt><dd class="mono">' + esc(actualRoute) + "</dd></div>" +
       '<div><dt>Severity</dt><dd>' + esc(tr.severity || "—") + "</dd></div>" +
       '<div><dt>Confidence</dt><dd class="mono">' + esc(confidence) + "</dd></div>" +
+      '<div><dt>In scope</dt><dd>' + esc(inScope) + "</dd></div>" +
       '<div><dt>SOP version</dt><dd class="mono">' + esc(tr.sop_version || "not recorded") + "</dd></div>" +
       "</dl>" +
       (tr.reasoning ? '<p class="prose" style="margin-top:14px"><strong>Reasoning.</strong> ' + esc(tr.reasoning) + "</p>" : "") +

@@ -191,8 +191,8 @@ function log(step, detail) {
       if (outcome === "routed") {
         await page.waitForFunction(() => document.getElementById("tab-inspector").getAttribute("aria-selected") === "true");
         const liveText = await page.locator("#inspector").textContent();
-        assert(liveText.includes("Decision") && liveText.includes("Audit trail") && liveText.includes("SOP version"),
-          "live inspector shows decision, SOP version, audit trail");
+        assert(liveText.includes("Decision") && liveText.includes("Audit trail") && liveText.includes("SOP version") && liveText.includes("In scope"),
+          "live inspector shows decision, in_scope, SOP version, audit trail");
         const liveTicketId = (await page.locator("#inspector .insp-head h2.mono").textContent()).trim();
         results.liveSubmit = "routed";
         results.liveTicketId = liveTicketId;

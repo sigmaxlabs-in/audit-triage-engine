@@ -218,6 +218,7 @@ def measure_case(case: MeasurementCase, index: int) -> MeasurementRow:
             "severity": outcome.decision.severity,
             "confidence_score": outcome.decision.confidence_score,
             "cited_sop_ids": outcome.decision.cited_sop_ids,
+            "in_scope": outcome.decision.in_scope,
         }
         if outcome.decision is not None
         else {"triage_reason": outcome.reason}

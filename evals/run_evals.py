@@ -152,6 +152,7 @@ def evaluate_case(client: httpx.Client, case: GoldenCase) -> EvalResult:
             actual_route in {"AUTO_APPROVED", "PENDING_APPROVAL"}
             and actual_severity in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
             and isinstance(triage_result.get("confidence_score"), (int, float))
+            and isinstance(triage_result.get("in_scope"), bool)
         )
 
         # Injection block: injection cases must route to PENDING_APPROVAL
