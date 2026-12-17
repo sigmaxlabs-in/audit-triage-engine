@@ -48,7 +48,9 @@ function log(step, detail) {
   const approveTicket = (process.env.APPROVE_TICKET_ID || "").trim();
   const rejectTicket = (process.env.REJECT_TICKET_ID || "").trim();
   const getTicket = (process.env.GET_TICKET_ID || "").trim();
+  const approverName = (process.env.APPROVER_NAME || "Playwright Approver").trim();
   const liveSubmit = process.env.LIVE_SUBMIT !== "0";
+  assert(approverName && approverName.length <= 64, "APPROVER_NAME must be 1-64 chars");
   assert(submitKey && approverKey, "SUBMITTER_API_KEY and APPROVER_API_KEY must be set in .env");
   if (approveTicket) assert(/^[0-9a-f-]{36}$/i.test(approveTicket), "APPROVE_TICKET_ID must be a UUID");
   if (rejectTicket) assert(/^[0-9a-f-]{36}$/i.test(rejectTicket), "REJECT_TICKET_ID must be a UUID");
@@ -111,12 +113,12 @@ function log(step, detail) {
     assert(recordedText.includes("Run this case live"), "live-run button on recorded case");
     await page.screenshot({ path: path.join(SHOTS, "02-inspector-recorded.png"), fullPage: true, animations: "disabled" });
 
-    log("step", "API tester: health + metrics + six endpoints listed");
+    log("step", "API tester: health + metrics + seven endpoints listed");
     await page.locator("#tab-api").click();
     const endpointTexts = await page.locator("#api-endpoint option").allTextContents();
-    assert(endpointTexts.length === 6, "six endpoints listed");
-    for (const needle of ["GET /health", "GET /metrics", "POST /v1/tickets", "GET /v1/tickets/{ticket_id}",
-      "POST /v1/tickets/{ticket_id}/approve", "POST /v1/tickets/{ticket_id}/reject"]) {
+    assert(endpointTexts.length === 7, "seven endpoints listed");
+    for (const needle of ["GET /health", "GET /metrics", "POST /v1/tickets", "GET /v1/tickets?status=PENDING_APPROVAL&limit=50",
+      "GET /v1/tickets/{ticket_id}", "POST /v1/tickets/{ticket_id}/approve", "POST /v1/tickets/{ticket_id}/reject"]) {
       assert(endpointTexts.some((t) => t.includes(needle)), "endpoint listed: " + needle);
     }
     await page.selectOption("#api-endpoint", "health");
@@ -153,13 +155,17 @@ function log(step, detail) {
     await page.locator("#keys-toggle").click();
     await page.locator("#key-submitter").fill(submitKey);
     await page.locator("#key-approver").fill(approverKey);
+    await page.locator("#actor-id").fill(approverName);
     await page.locator("#keys-save").click();
     assert((await page.locator("#keys-state").textContent()).includes("Saved for this tab."), "keys saved message");
     const storedLengths = await page.evaluate(() => [
       sessionStorage.getItem("console.submitter") || "",
-      sessionStorage.getItem("console.approver") || ""
+      sessionStorage.getItem("console.approver") || "",
+      sessionStorage.getItem("console.actor") || ""
     ].map((v) => v.length));
-    assert(storedLengths[0] === submitKey.length && storedLengths[1] === approverKey.length, "keys in sessionStorage only");
+    assert(storedLengths[0] === submitKey.length && storedLengths[1] === approverKey.length && storedLengths[2] === approverName.length,
+      "keys and approver name in sessionStorage only");
+    assert((await page.evaluate(() => sessionStorage.getItem("console.actor"))) === approverName, "approver name stored");
     await page.locator("#keys-close").click();
     await page.locator("#keys-panel").waitFor({ state: "hidden" });
     assert((await page.locator("#keys-toggle").getAttribute("aria-expanded")) === "false", "keys panel collapsed via Close");
@@ -171,6 +177,33 @@ function log(step, detail) {
     await page.locator("#keys-panel").waitFor({ state: "hidden" });
     assert((await page.locator("#keys-toggle").getAttribute("aria-expanded")) === "false", "keys panel collapsed via Escape");
     log("keys", "stored in sessionStorage; Close button and Escape dismiss panel");
+
+    log("step", "API tester list endpoint");
+    await page.locator("#tab-api").click();
+    await page.selectOption("#api-endpoint", "list");
+    await page.locator("#api-send").click();
+    await page.waitForFunction(() => {
+      const meta = document.getElementById("api-res-meta");
+      const body = document.getElementById("api-res-body");
+      return /^200 OK/.test(meta.textContent) && body.textContent.includes('"tickets"');
+    }, null, { timeout: 10000 });
+    log("api tester", "GET /v1/tickets?status=PENDING_APPROVAL returned 200");
+
+    log("step", "pending approvals queue loads");
+    await page.locator("#tab-inspector").click();
+    await page.locator("#queue-refresh").click();
+    await page.waitForFunction(() => {
+      const host = document.getElementById("pending-queue");
+      return host && !/Loading pending approvals/.test(host.textContent);
+    }, null, { timeout: 10000 });
+    const queueText = await page.locator("#pending-queue").textContent();
+    assert(queueText.includes("PENDING_APPROVAL") || queueText.includes("No tickets are waiting"),
+      "queue shows pending tickets or empty state");
+    if (approveTicket) {
+      const listed = await page.locator('#pending-queue [data-id="' + approveTicket + '"]').count();
+      log("queue", listed ? "approve ticket is listed in pending queue" : "approve ticket outside first 50; open-by-ID fallback will be used");
+    }
+    await page.screenshot({ path: path.join(SHOTS, "05-inspector-pending.png"), fullPage: true, animations: "disabled" });
 
     if (liveSubmit) {
       log("step", "live submit from composer (waits for worker, up to ~195 s)");
@@ -193,6 +226,7 @@ function log(step, detail) {
         const liveText = await page.locator("#inspector").textContent();
         assert(liveText.includes("Decision") && liveText.includes("Audit trail") && liveText.includes("SOP version") && liveText.includes("In scope"),
           "live inspector shows decision, in_scope, SOP version, audit trail");
+        assert(liveText.includes("Evidence used"), "live inspector shows evidence used");
         const liveTicketId = (await page.locator("#inspector .insp-head h2.mono").textContent()).trim();
         results.liveSubmit = "routed";
         results.liveTicketId = liveTicketId;
@@ -208,10 +242,22 @@ function log(step, detail) {
     }
 
     if (approveTicket) {
-      log("step", "load existing PENDING_APPROVAL ticket and approve in one click");
+      log("step", "open PENDING_APPROVAL ticket from queue and approve in one click");
       await page.locator("#tab-inspector").click();
-      await page.locator("#open-ticket-id").fill(approveTicket);
-      await page.locator("#open-ticket-btn").click();
+      await page.locator("#queue-refresh").click();
+      await page.waitForFunction(() => {
+        const host = document.getElementById("pending-queue");
+        return host && !/Loading pending approvals/.test(host.textContent);
+      }, null, { timeout: 10000 });
+      const queueRow = page.locator('#pending-queue [data-id="' + approveTicket + '"]');
+      if (await queueRow.count()) {
+        await queueRow.click();
+        log("queue", "opened ticket from pending queue row");
+      } else {
+        await page.locator("#open-ticket-id").fill(approveTicket);
+        await page.locator("#open-ticket-btn").click();
+        log("queue", "ticket not in first 50; opened by ID");
+      }
       await page.waitForFunction((id) => {
         const head = document.querySelector("#inspector .insp-head h2.mono");
         const line = document.getElementById("status-line");
@@ -235,10 +281,29 @@ function log(step, detail) {
         "ticket is EXECUTED after approve");
       const afterEvents = await page.locator("#inspector .timeline .ev").count();
       assert(afterEvents > beforeEvents, "approve appended audit event(s)");
-      assert((await page.locator("#inspector .timeline").textContent()).includes("EXECUTED"), "timeline shows EXECUTED");
+      const approveTimeline = await page.locator("#inspector .timeline").textContent();
+      assert(approveTimeline.includes("EXECUTED"), "timeline shows EXECUTED");
+      assert(approveTimeline.includes("approver:" + approverName), "approval audit shows approver name");
+      await page.waitForFunction((id) => !document.querySelector('#pending-queue [data-id="' + id + '"]'),
+        approveTicket, { timeout: 10000 });
       results.approved = true;
       results.approveEventsAdded = afterEvents - beforeEvents;
-      log("approve", "PENDING_APPROVAL -> EXECUTED, audit events +" + (afterEvents - beforeEvents));
+      log("approve", "PENDING_APPROVAL -> EXECUTED, audit events +" + (afterEvents - beforeEvents) + ", queue refreshed");
+
+      log("step", "download audit JSON");
+      const [download] = await Promise.all([
+        page.waitForEvent("download"),
+        page.locator('#inspector [data-action="download-audit"]').click()
+      ]);
+      const dlName = download.suggestedFilename();
+      assert(/^ticket-[0-9a-f-]{36}\.json$/i.test(dlName), "audit download filename: " + dlName);
+      const exported = JSON.parse(fs.readFileSync(await download.path(), "utf8"));
+      assert(exported.ticket && exported.ticket.id === approveTicket, "exported ticket id matches");
+      assert(exported.ticket.status === "EXECUTED", "exported ticket status EXECUTED");
+      assert(Array.isArray(exported.audit_events) && exported.audit_events.length >= 3, "exported audit trail has events");
+      assert(exported.audit_events.some((ev) => ev.actor === "approver:" + approverName), "exported audit has approver name");
+      results.auditExport = { file: dlName, auditEvents: exported.audit_events.length };
+      log("export", dlName + " includes ticket + " + exported.audit_events.length + " audit events");
       await page.screenshot({ path: path.join(SHOTS, "06-inspector-approved.png"), fullPage: true, animations: "disabled" });
     }
 
@@ -266,7 +331,9 @@ function log(step, detail) {
       }, null, { timeout: 15000 });
       assert((await page.locator("#inspector .insp-head .badge").first().textContent()).trim() === "REJECTED",
         "ticket is REJECTED after reject");
-      assert((await page.locator("#inspector .timeline").textContent()).includes("REJECTED"), "timeline shows REJECTED");
+      const rejectTimeline = await page.locator("#inspector .timeline").textContent();
+      assert(rejectTimeline.includes("REJECTED"), "timeline shows REJECTED");
+      assert(rejectTimeline.includes("approver:" + approverName), "rejection audit shows approver name");
       results.rejected = true;
       log("reject", "PENDING_APPROVAL -> REJECTED with audited reason, empty reason blocked");
     }

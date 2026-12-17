@@ -1,7 +1,7 @@
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from app.db import get_conn
+from app.db import get_mcp_conn
 from app.rag import hybrid_search
 
 SLA_WINDOW_DAYS = 30
@@ -13,7 +13,7 @@ mcp = MCPServer("AuditTriageTools")
 def search_sop_policy(query: str) -> dict:
     """Search SOP policy chunks for procedural guidance; use for policy questions, not ticket duplication checks. Returns up to three matching chunks with SOP IDs, sections, content, and scores."""
     try:
-        return {"matches": hybrid_search(query, top_k=3)}
+        return {"matches": hybrid_search(query, top_k=3, conn_factory=get_mcp_conn)}
     except RuntimeError as exc:
         raise ToolError(str(exc)) from exc
 
@@ -28,7 +28,7 @@ def search_sop_policy(query: str) -> dict:
 )
 def get_service_sla_stats(service_name: str) -> dict:
     try:
-        conn = get_conn()
+        conn = get_mcp_conn()
     except RuntimeError as exc:
         raise ToolError(str(exc)) from exc
     try:
@@ -60,7 +60,7 @@ def get_service_sla_stats(service_name: str) -> dict:
 def check_duplicate_tickets(service_name: str) -> dict:
     """Find the three newest non-executed tickets for a service. Use before creating or triaging a ticket to check for existing work, not to search SOP policy. Returns matching ticket rows and the service name."""
     try:
-        conn = get_conn()
+        conn = get_mcp_conn()
     except RuntimeError as exc:
         raise ToolError(str(exc)) from exc
     try:

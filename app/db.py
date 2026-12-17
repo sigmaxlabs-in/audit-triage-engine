@@ -14,6 +14,14 @@ def get_conn():
     return psycopg.connect(database_url, row_factory=dict_row)
 
 
+def get_mcp_conn():
+    """Open the MCP server's SELECT-only connection via MCP_DATABASE_URL."""
+    database_url = os.getenv("MCP_DATABASE_URL")
+    if not database_url:
+        raise RuntimeError("MCP_DATABASE_URL is required for MCP tools")
+    return psycopg.connect(database_url, row_factory=dict_row)
+
+
 def init_db():
     conn = get_conn()
     try:
@@ -225,6 +233,49 @@ def init_db():
                 EXECUTE FUNCTION prevent_audit_events_mutation()
                 """
             )
+            mcp_ro_password = os.getenv("MCP_RO_PASSWORD")
+            if mcp_ro_password:
+                cur.execute(
+                    "SELECT 1 FROM pg_roles WHERE rolname = %s",
+                    ("mcp_ro",),
+                )
+                if cur.fetchone() is None:
+                    cur.execute(
+                        sql.SQL(
+                            "CREATE ROLE mcp_ro LOGIN NOSUPERUSER NOCREATEDB "
+                            "NOCREATEROLE PASSWORD {}"
+                        ).format(sql.Literal(mcp_ro_password))
+                    )
+                else:
+                    cur.execute(
+                        sql.SQL(
+                            "ALTER ROLE mcp_ro WITH LOGIN NOSUPERUSER NOCREATEDB "
+                            "NOCREATEROLE PASSWORD {}"
+                        ).format(sql.Literal(mcp_ro_password))
+                    )
+                cur.execute(
+                    "ALTER ROLE mcp_ro SET default_transaction_read_only = on"
+                )
+                cur.execute("SELECT current_database() AS database_name")
+                database_row = cur.fetchone()
+                if database_row is None:
+                    raise RuntimeError("could not determine current database")
+                cur.execute(
+                    sql.SQL("GRANT CONNECT ON DATABASE {} TO mcp_ro").format(
+                        sql.Identifier(database_row["database_name"])
+                    )
+                )
+                cur.execute(
+                    "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM mcp_ro"
+                )
+                cur.execute(
+                    "REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM mcp_ro"
+                )
+                cur.execute("REVOKE CREATE ON SCHEMA public FROM mcp_ro")
+                cur.execute("GRANT USAGE ON SCHEMA public TO mcp_ro")
+                cur.execute(
+                    "GRANT SELECT ON TABLE sop_chunks, tickets TO mcp_ro"
+                )
         conn.commit()
     finally:
         conn.close()

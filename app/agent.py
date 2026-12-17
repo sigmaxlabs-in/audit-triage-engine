@@ -758,8 +758,8 @@ async def gather_mcp_context(
     """Fetch three context sources in one session; retain partial results on tool failures."""
     tool_errors: dict[str, str] = {}
     server_env = {"PATH": os.environ["PATH"]}
-    if "DATABASE_URL" in os.environ:
-        server_env["DATABASE_URL"] = os.environ["DATABASE_URL"]
+    if "MCP_DATABASE_URL" in os.environ:
+        server_env["MCP_DATABASE_URL"] = os.environ["MCP_DATABASE_URL"]
 
     params = StdioServerParameters(
         command=sys.executable,

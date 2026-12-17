@@ -39,6 +39,9 @@ MAX_RATE_LIMIT_DEFERRALS = 3
 RECOVERY_STALE_AFTER_SECONDS = 300
 RECOVERY_SWEEP_INTERVAL_SECONDS = 60
 MAX_DUE_TICKETS_PER_PASS = 100
+MAX_EVIDENCE_MATCHES = 5
+MAX_EVIDENCE_SNIPPET_CHARS = 240
+MAX_EVIDENCE_ERROR_CHARS = 200
 
 PROMOTE_DUE_TICKETS_SCRIPT = """
 local due = redis.call(
@@ -70,6 +73,77 @@ def make_redis_client():
 r = make_redis_client()
 
 
+def _bounded_text(value: Any, limit: int) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        value = str(value)
+    normalized = " ".join(value.split())
+    if len(normalized) <= limit:
+        return normalized
+    return normalized[:limit].rstrip() + "…"
+
+
+def _bounded_count(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def build_evidence_snapshot(context: dict[str, Any]) -> dict[str, Any]:
+    """Keep only bounded SOP metadata/snippets and counts, never raw ticket text."""
+    raw_matches = context.get("sop_matches")
+    matches: list[dict[str, Any]] = []
+    if isinstance(raw_matches, list):
+        for match in raw_matches[:MAX_EVIDENCE_MATCHES]:
+            if not isinstance(match, dict):
+                continue
+            item: dict[str, Any] = {
+                "chunk_id": _bounded_text(match.get("chunk_id"), 120),
+                "sop_id": _bounded_text(match.get("sop_id"), 64),
+                "section": _bounded_text(match.get("section"), 160),
+                "snippet": _bounded_text(
+                    match.get("content"), MAX_EVIDENCE_SNIPPET_CHARS
+                ),
+            }
+            score = match.get("rrf_score")
+            if (
+                isinstance(score, (int, float))
+                and not isinstance(score, bool)
+                and math.isfinite(score)
+            ):
+                item["rrf_score"] = round(float(score), 6)
+            matches.append(item)
+
+    raw_duplicates = context.get("duplicates")
+    duplicate_sample_size = (
+        min(len(raw_duplicates), 3) if isinstance(raw_duplicates, list) else 0
+    )
+
+    raw_tool_errors = context.get("tool_errors")
+    tool_errors: dict[str, str] = {}
+    if isinstance(raw_tool_errors, dict):
+        for name, detail in list(raw_tool_errors.items())[:5]:
+            tool_errors[_bounded_text(name, 64)] = _bounded_text(
+                detail, MAX_EVIDENCE_ERROR_CHARS
+            )
+
+    raw_sla = context.get("sla")
+    sla_counts: dict[str, int | None] = {}
+    if isinstance(raw_sla, dict):
+        for key in ("total_tickets", "high_critical_count"):
+            if key in raw_sla:
+                sla_counts[key] = _bounded_count(raw_sla.get(key))
+
+    return {
+        "sop_matches": matches,
+        "duplicate_total": _bounded_count(context.get("duplicate_total")),
+        "duplicate_sample_size": duplicate_sample_size,
+        "sla_counts": sla_counts,
+        "tool_errors": tool_errors,
+    }
+
+
 def triage_and_route(
     ticket: dict[str, Any], context: dict[str, Any]
 ) -> tuple[TriageOutcome, dict[str, Any], RoutingOutcome]:
@@ -81,6 +155,7 @@ def triage_and_route(
     )
     triage_data["pii_masked"] = outcome.masked
     triage_data["context_injection"] = list(outcome.context_injection)
+    triage_data["evidence"] = build_evidence_snapshot(context)
     triage_data["triage_reason"] = outcome.reason
     if outcome.retry_after_seconds is not None:
         triage_data["retry_after_seconds"] = outcome.retry_after_seconds

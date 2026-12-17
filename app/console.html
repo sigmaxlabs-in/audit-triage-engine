@@ -82,9 +82,28 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 600; letter-spacing: -0.005
 .keys-inner { max-width: 1120px; margin: 0 auto; padding: 14px 24px 18px; }
 .keys-note { margin: 0 0 12px; font-size: 13px; color: var(--muted); max-width: 74ch; }
 .keys-warn { margin: 0 0 10px; font-size: 13.5px; color: var(--fail); font-weight: 600; }
-.keys-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 680px; }
+.keys-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; max-width: 920px; }
 .keys-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .keys-state { font-size: 13px; color: var(--pass); }
+
+.queue-panel { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 14px 16px; margin-bottom: 16px; }
+.queue-head { margin: 0 0 10px; align-items: flex-start; }
+.queue-head h2 { font-size: 16px; margin: 0; }
+.queue-head p { margin: 3px 0 0; font-size: 13px; color: var(--muted); }
+.queue-list { min-height: 40px; }
+.queue-list-ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.queue-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%;
+  text-align: left; background: #fbfbf9; border: 1px solid var(--line); border-radius: 6px;
+  padding: 9px 11px; cursor: pointer; font: inherit; color: var(--ink);
+}
+.queue-row:hover { background: #eef1ea; border-color: var(--line-2); }
+.queue-row .qservice { font-weight: 600; font-size: 13.5px; }
+.queue-row .qmeta, .queue-row .qtime, .queue-row .qid { font-size: 12px; color: var(--muted); }
+.evidence-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.evidence-list li { border: 1px solid var(--line); border-radius: 6px; padding: 9px 11px; background: #fbfbf9; }
+.evidence-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
+.evidence-list .prose { margin: 4px 0 0; }
 
 /* Buttons + fields */
 .btn {
@@ -326,13 +345,16 @@ details.raw pre {
   <section id="keys-panel" class="keys" hidden aria-label="API keys">
     <div class="keys-inner">
       <p class="keys-warn" id="keys-warn" hidden></p>
-      <p class="keys-note">Enter the keys from your local <code>.env</code>. They are kept in this tab's session storage and only sent as <code>X-API-Key</code> to this server.</p>
+      <p class="keys-note">Enter the keys from your local <code>.env</code>. They are kept in this tab's session storage and only sent as <code>X-API-Key</code> to this server. The approver name is recorded as <code>approver:&lt;name&gt;</code> in the audit trail; it is asserted, not SSO.</p>
       <div class="keys-grid">
         <label class="field">Submitter key
           <input id="key-submitter" type="password" autocomplete="off" spellcheck="false" placeholder="SUBMITTER_API_KEY">
         </label>
         <label class="field">Approver key
           <input id="key-approver" type="password" autocomplete="off" spellcheck="false" placeholder="APPROVER_API_KEY">
+        </label>
+        <label class="field">Approver name (audit trail)
+          <input id="actor-id" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. Priya (asserted, not SSO)">
         </label>
       </div>
       <div class="keys-actions">
@@ -402,7 +424,7 @@ details.raw pre {
   <section id="panel-api" role="tabpanel" aria-labelledby="tab-api" class="panel" hidden>
     <div class="section-head">
       <h2>API tester</h2>
-      <p>All six HTTP endpoints, with working examples. The full schema reference stays at <a href="/docs">/docs</a>.</p>
+      <p>All seven HTTP endpoints, with working examples. The full schema reference stays at <a href="/docs">/docs</a>.</p>
     </div>
     <div class="api-grid">
       <form id="api-form" class="api-request" novalidate>
@@ -435,6 +457,16 @@ details.raw pre {
   </section>
 
   <section id="panel-inspector" role="tabpanel" aria-labelledby="tab-inspector" class="panel" hidden>
+    <section class="queue-panel" aria-labelledby="queue-title">
+      <div class="section-head queue-head">
+        <div>
+          <h2 id="queue-title">Pending approvals</h2>
+          <p>Tickets waiting for a human decision, newest first. Select one to inspect.</p>
+        </div>
+        <button type="button" class="btn small" id="queue-refresh">Refresh</button>
+      </div>
+      <div id="pending-queue" class="queue-list" role="status" aria-live="polite"><p class="muted small">Add a submitter or approver key to load pending approvals.</p></div>
+    </section>
     <form id="open-ticket-form" class="open-ticket" novalidate>
       <label class="field">Open ticket by ID
         <input id="open-ticket-id" type="text" spellcheck="false" autocomplete="off" placeholder="ticket UUID">
@@ -477,23 +509,27 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
       idem: true
     },
     {
+      id: "list", method: "GET", path: "/v1/tickets?status=PENDING_APPROVAL&limit=50", label: "List pending approvals", keyRole: "any",
+      hint: "Uses the submitter or approver key. Optional status filter and limit (1-100); newest first.", body: null, idem: false
+    },
+    {
       id: "get", method: "GET", path: "/v1/tickets/{ticket_id}", label: "Get ticket + audit trail", keyRole: "any",
       hint: "Uses the submitter or approver key. Replace {ticket_id} with a real ticket UUID.", body: null, idem: false, ticketPath: true
     },
     {
       id: "approve", method: "POST", path: "/v1/tickets/{ticket_id}/approve", label: "Approve a pending ticket", keyRole: "approver",
-      hint: "Uses the approver key. Only works while the ticket is PENDING_APPROVAL.",
-      body: JSON.stringify({ note: "Approved in demo console" }, null, 2), idem: false, ticketPath: true
+      hint: "Uses the approver key plus the approver name (X-Actor-Id, asserted). Only works while the ticket is PENDING_APPROVAL.",
+      body: JSON.stringify({ note: "Approved in demo console" }, null, 2), idem: false, ticketPath: true, actorHeader: true
     },
     {
       id: "reject", method: "POST", path: "/v1/tickets/{ticket_id}/reject", label: "Reject a pending ticket", keyRole: "approver",
-      hint: "Uses the approver key. A non-empty reason is required; only works while PENDING_APPROVAL.",
-      body: JSON.stringify({ reason: "Needs more evidence before approval" }, null, 2), idem: false, ticketPath: true
+      hint: "Uses the approver key plus the approver name (X-Actor-Id, asserted). A non-empty reason is required; only works while PENDING_APPROVAL.",
+      body: JSON.stringify({ reason: "Needs more evidence before approval" }, null, 2), idem: false, ticketPath: true, actorHeader: true
     }
   ];
 
   const state = {
-    keys: { submitter: "", approver: "" },
+    keys: { submitter: "", approver: "", actor: "" },
     activeTab: "cases",
     selected: null,
     liveByCase: Object.create(null),
@@ -567,6 +603,7 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     try {
       sessionStorage.setItem("console.submitter", state.keys.submitter);
       sessionStorage.setItem("console.approver", state.keys.approver);
+      sessionStorage.setItem("console.actor", state.keys.actor);
     } catch (e) { /* storage may be unavailable; keys stay in memory */ }
   }
 
@@ -574,9 +611,11 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     try {
       state.keys.submitter = sessionStorage.getItem("console.submitter") || "";
       state.keys.approver = sessionStorage.getItem("console.approver") || "";
+      state.keys.actor = sessionStorage.getItem("console.actor") || "";
     } catch (e) { /* ignore */ }
     $("key-submitter").value = state.keys.submitter;
     $("key-approver").value = state.keys.approver;
+    $("actor-id").value = state.keys.actor;
   }
 
   function closeKeys() {
@@ -620,6 +659,13 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     return null;
   }
 
+  function ensureActor() {
+    const actor = (state.keys.actor || "").trim();
+    if (actor) return actor;
+    openKeys("Enter an approver name for the audit trail.", "actor-id");
+    return null;
+  }
+
   async function request(path, options) {
     const opts = options || {};
     const headers = {};
@@ -653,7 +699,10 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
       btn.tabIndex = selected ? 0 : -1;
       panel.hidden = !selected;
     });
-    if (name === "inspector" && !state.selected) renderInspector();
+    if (name === "inspector") {
+      if (!state.selected) renderInspector();
+      refreshPendingQueue(false);
+    }
   }
 
   function bindTabs() {
@@ -710,20 +759,73 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     $("keys-save").addEventListener("click", () => {
       state.keys.submitter = $("key-submitter").value.trim();
       state.keys.approver = $("key-approver").value.trim();
+      state.keys.actor = $("actor-id").value.trim();
       saveKeysToSession();
       $("keys-warn").hidden = true;
       $("keys-state").textContent = (state.keys.submitter || state.keys.approver) ? "Saved for this tab." : "No keys entered.";
       setStatus("API keys saved for this browser tab.", "ok");
+      if (!$("panel-inspector").hidden) refreshPendingQueue(false);
     });
     $("keys-clear").addEventListener("click", () => {
       state.keys.submitter = "";
       state.keys.approver = "";
+      state.keys.actor = "";
       $("key-submitter").value = "";
       $("key-approver").value = "";
+      $("actor-id").value = "";
       saveKeysToSession();
       $("keys-state").textContent = "Cleared.";
       setStatus("API keys cleared from this tab.", "info");
     });
+  }
+
+  /* Pending approvals queue */
+  async function refreshPendingQueue(interactive) {
+    const host = $("pending-queue");
+    if (!host) return;
+    const key = state.keys.submitter || state.keys.approver;
+    if (!key) {
+      host.innerHTML = '<p class="muted small">Add a submitter or approver key in API keys to load pending approvals.</p>';
+      if (interactive) {
+        openKeys(
+          "Enter a submitter or approver key to load pending approvals.",
+          state.keys.submitter ? "key-approver" : "key-submitter"
+        );
+      }
+      return;
+    }
+    host.innerHTML = '<p class="muted small">Loading pending approvals…</p>';
+    try {
+      const res = await request("/v1/tickets?status=PENDING_APPROVAL&limit=50", { key: key });
+      if (!res.ok) {
+        host.innerHTML = '<p class="muted small">Could not load pending approvals: ' + esc(errMessage(res)) + "</p>";
+        return;
+      }
+      const tickets = (res.data && Array.isArray(res.data.tickets)) ? res.data.tickets : [];
+      if (!tickets.length) {
+        host.innerHTML = '<p class="muted small">No tickets are waiting for approval.</p>';
+        return;
+      }
+      host.innerHTML = '<ul class="queue-list-ul">' + tickets.map((t) => {
+        const sev = t.severity ? esc(t.severity) : "—";
+        const conf = typeof t.confidence_score === "number" ? " · conf " + t.confidence_score.toFixed(2) : "";
+        const scope = t.in_scope === false ? " · out of scope" : "";
+        const shortId = String(t.id || "").slice(0, 8);
+        return '<li><button type="button" class="queue-row" data-action="open-queue-ticket" data-id="' + esc(t.id) + '" title="' + esc(t.id) + '">' +
+          statusBadge(t.status) +
+          '<span class="qservice">' + esc(t.service_name || "unknown service") + "</span>" +
+          '<span class="qmeta mono">' + sev + conf + scope + "</span>" +
+          '<span class="qid mono">' + esc(shortId) + "</span>" +
+          '<span class="qtime mono">' + esc(fmtTime(t.created_at)) + "</span>" +
+          "</button></li>";
+      }).join("") + "</ul>";
+    } catch (e) {
+      host.innerHTML = '<p class="muted small">Could not load pending approvals: ' + esc(e && e.message ? e.message : e) + "</p>";
+    }
+  }
+
+  function bindQueue() {
+    $("queue-refresh").addEventListener("click", () => refreshPendingQueue(true));
   }
 
   /* Cases */
@@ -931,7 +1033,7 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
       '<div class="approve-row">' +
       '<button type="button" class="btn primary" data-action="approve">Approve ticket</button>' +
       '<button type="button" class="btn" data-action="reject-open">Reject…</button>' +
-      '<span class="muted">Uses the approver key. Approve moves this ticket to EXECUTED.</span>' +
+      '<span class="muted">Uses the approver key and approver name (asserted, not SSO). Approve moves this ticket to EXECUTED.</span>' +
       "</div>" +
       '<div id="reject-form" class="reject-form" hidden>' +
       '<label class="sr-only" for="reject-reason">Rejection reason</label>' +
@@ -978,6 +1080,67 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
       '<section class="insp-section"><h3>Checks</h3>' + metrics + "</section>" +
       '<section class="insp-section"><h3>Ticket description</h3>' +
       '<p class="prose">' + esc(golden.description || "No description available.") + "</p></section>";
+  }
+
+  function evidenceHtml(tr) {
+    const ev = tr && tr.evidence;
+    if (!ev || typeof ev !== "object") {
+      return '<p class="muted small">No evidence snapshot recorded for this ticket.</p>';
+    }
+    const matches = Array.isArray(ev.sop_matches) ? ev.sop_matches : [];
+    let html = "";
+    if (matches.length) {
+      html += '<ul class="evidence-list">' + matches.map((m) => (
+        '<li><div class="evidence-head">' +
+        '<span class="sop">' + esc(m.sop_id || "—") + "</span>" +
+        (m.section ? '<span class="muted small">' + esc(m.section) + "</span>" : "") +
+        (typeof m.rrf_score === "number" ? '<span class="mono muted small">score ' + m.rrf_score.toFixed(4) + "</span>" : "") +
+        "</div>" +
+        (m.snippet ? '<p class="prose small">' + esc(m.snippet) + "</p>" : "") +
+        "</li>"
+      )).join("") + "</ul>";
+    } else {
+      html += '<p class="muted small">No SOP matches recorded in the evidence snapshot.</p>';
+    }
+    const facts = [];
+    if (ev.duplicate_total !== null && ev.duplicate_total !== undefined) {
+      facts.push("Duplicate matches: " + esc(ev.duplicate_total));
+    }
+    if (ev.duplicate_sample_size !== undefined) {
+      facts.push("Duplicate sample size: " + esc(ev.duplicate_sample_size));
+    }
+    const sla = ev.sla_counts && typeof ev.sla_counts === "object" ? ev.sla_counts : null;
+    if (sla) {
+      if (sla.total_tickets !== undefined && sla.total_tickets !== null) {
+        facts.push("Service tickets (30d): " + esc(sla.total_tickets));
+      }
+      if (sla.high_critical_count !== undefined && sla.high_critical_count !== null) {
+        facts.push("High/critical (30d): " + esc(sla.high_critical_count));
+      }
+    }
+    if (facts.length) html += '<p class="muted small">' + facts.join(" · ") + "</p>";
+    const errors = ev.tool_errors && typeof ev.tool_errors === "object" ? Object.entries(ev.tool_errors) : [];
+    if (errors.length) {
+      html += '<p class="inline-error">Tool errors: ' + esc(errors.map(([name, detail]) => name + ": " + detail).join("; ")) + "</p>";
+    }
+    return html;
+  }
+
+  function downloadAuditJson(ticketId) {
+    if (!state.selected || state.selected.type !== "live") return;
+    const payload = {
+      ticket: state.selected.ticket,
+      audit_events: state.selected.audit || []
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "ticket-" + (ticketId || state.selected.ticket.id || "audit") + ".json";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
   function renderLiveInspector(sel) {
@@ -1032,9 +1195,11 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
       '<p class="insp-sub">' + esc(ticket.service_name || "unknown service") + " · " + esc(fmtTime(ticket.created_at)) + "</p></div>" +
       '<div class="insp-actions">' +
       '<button type="button" class="btn small" data-action="use-ticket" data-id="' + esc(ticket.id) + '">Use in API tester</button>' +
+      '<button type="button" class="btn small" data-action="download-audit" data-id="' + esc(ticket.id) + '">Download audit JSON</button>' +
       "</div></div>" +
       '<section class="insp-section"><h3>Decision</h3>' + decisionHtml + "</section>" +
       actionBarHtml(ticket) +
+      '<section class="insp-section"><h3>Evidence used</h3>' + evidenceHtml(tr) + "</section>" +
       '<section class="insp-section"><h3>Safety checks</h3>' + safetyHtml + "</section>" +
       '<section class="insp-section"><h3>Audit trail</h3>' + timelineHtml(audit) + "</section>" +
       '<section class="insp-section"><h3>Ticket text</h3><p class="prose">' + esc(ticket.description || "") + "</p>" +
@@ -1078,16 +1243,19 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     }
     renderCases();
     renderInspector();
+    await refreshPendingQueue(false);
   }
 
   async function approveSelected(ticketId) {
     const key = ensureKey("approver", "approving a ticket.");
     if (!key) return;
+    const actor = ensureActor();
+    if (!actor) return;
     showApproveMessage("");
     setStatus("Approving ticket…", "info", true);
     try {
       const res = await request("/v1/tickets/" + encodeURIComponent(ticketId) + "/approve", {
-        method: "POST", key: key, body: { note: "Approved in demo console" }
+        method: "POST", key: key, headers: { "X-Actor-Id": actor }, body: { note: "Approved in demo console" }
       });
       if (!res.ok) {
         showApproveMessage(errMessage(res));
@@ -1105,6 +1273,8 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
   async function rejectSelected(ticketId) {
     const key = ensureKey("approver", "rejecting a ticket.");
     if (!key) return;
+    const actor = ensureActor();
+    if (!actor) return;
     const input = $("reject-reason");
     const reason = input ? input.value.trim() : "";
     if (!reason) {
@@ -1116,7 +1286,7 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     setStatus("Rejecting ticket…", "info", true);
     try {
       const res = await request("/v1/tickets/" + encodeURIComponent(ticketId) + "/reject", {
-        method: "POST", key: key, body: { reason: reason }
+        method: "POST", key: key, headers: { "X-Actor-Id": actor }, body: { reason: reason }
       });
       if (!res.ok) {
         showApproveMessage(errMessage(res));
@@ -1138,6 +1308,31 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     return match ? match.case_id : null;
   }
 
+  async function loadTicketById(raw) {
+    const key = ensureKey("any", "opening a ticket.");
+    if (!key) return false;
+    setStatus("Loading ticket…", "info", true);
+    try {
+      const got = await request("/v1/tickets/" + encodeURIComponent(raw), { key: key });
+      if (!got.ok) {
+        setStatus("Ticket not loaded: " + errMessage(got), "error");
+        return false;
+      }
+      const ticket = got.data.ticket;
+      const caseId = inferCaseId(ticket);
+      state.selected = { type: "live", caseId: caseId, ticket: ticket, audit: got.data.audit_events || [] };
+      if (caseId) state.liveByCase[caseId] = got.data;
+      renderCases();
+      renderInspector();
+      switchTab("inspector");
+      setStatus("Ticket " + ticket.id + " loaded.", "ok");
+      return true;
+    } catch (e) {
+      setStatus("Ticket not loaded: " + (e && e.message ? e.message : e), "error");
+      return false;
+    }
+  }
+
   function bindOpenTicket() {
     $("open-ticket-form").addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -1147,28 +1342,11 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
         $("open-ticket-id").focus();
         return;
       }
-      const key = ensureKey("any", "opening a ticket.");
-      if (!key) return;
       const button = $("open-ticket-btn");
       button.disabled = true;
       button.textContent = "Loading…";
-      setStatus("Loading ticket…", "info", true);
       try {
-        const got = await request("/v1/tickets/" + encodeURIComponent(raw), { key: key });
-        if (!got.ok) {
-          setStatus("Ticket not loaded: " + errMessage(got), "error");
-          return;
-        }
-        const ticket = got.data.ticket;
-        const caseId = inferCaseId(ticket);
-        state.selected = { type: "live", caseId: caseId, ticket: ticket, audit: got.data.audit_events || [] };
-        if (caseId) state.liveByCase[caseId] = got.data;
-        renderCases();
-        renderInspector();
-        switchTab("inspector");
-        setStatus("Ticket " + ticket.id + " loaded.", "ok");
-      } catch (e) {
-        setStatus("Ticket not loaded: " + (e && e.message ? e.message : e), "error");
+        await loadTicketById(raw);
       } finally {
         button.disabled = false;
         button.textContent = "Load ticket";
@@ -1177,11 +1355,18 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
   }
 
   function bindInspector() {
-    $("inspector").addEventListener("click", async (event) => {
+    $("panel-inspector").addEventListener("click", async (event) => {
       const target = event.target.closest("[data-action]");
       if (!target) return;
       const action = target.getAttribute("data-action");
-      if (action === "run-case") {
+      if (action === "open-queue-ticket") {
+        const ticketId = target.getAttribute("data-id");
+        if (!ticketId) return;
+        $("open-ticket-id").value = ticketId;
+        await loadTicketById(ticketId);
+      } else if (action === "download-audit") {
+        downloadAuditJson(target.getAttribute("data-id"));
+      } else if (action === "run-case") {
         const caseId = target.getAttribute("data-case");
         const golden = caseById(caseId);
         if (!golden || state.running) return;
@@ -1247,6 +1432,7 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
 
   function keyNoteFor(endpoint) {
     if (endpoint.keyRole === "none") return "No key needed";
+    if (endpoint.actorHeader) return "Uses approver key + approver name (X-Actor-Id)";
     if (endpoint.keyRole === "submitter") return "Uses submitter key";
     if (endpoint.keyRole === "approver") return "Uses approver key";
     return "Uses submitter or approver key";
@@ -1310,6 +1496,11 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
         key = resolved;
       }
       const headers = {};
+      if (endpoint.actorHeader) {
+        const actor = ensureActor();
+        if (!actor) return;
+        headers["X-Actor-Id"] = actor;
+      }
       if (endpoint.idem) {
         const idem = $("api-idem").value.trim();
         if (!idem) {
@@ -1366,6 +1557,7 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     loadKeysFromSession();
     bindTabs();
     bindKeys();
+    bindQueue();
     bindComposer();
     bindInspector();
     bindOpenTicket();

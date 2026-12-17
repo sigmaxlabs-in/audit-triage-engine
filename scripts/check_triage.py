@@ -769,6 +769,52 @@ def check_worker_persists_boundary_flags():
     return "worker persists pii_masked and context_injection without changing routing"
 
 
+def check_worker_evidence_snapshot_is_bounded():
+    context = {
+        "sop_matches": [
+            {
+                "chunk_id": "SOP-101-S1",
+                "sop_id": "SOP-101",
+                "section": "Temperature limits",
+                "content": "Keep cold rooms between 2C and 8C. " + ("x" * 500),
+                "rrf_score": 0.03125,
+            }
+        ],
+        "sla": {"total_tickets": 12, "high_critical_count": 4},
+        "duplicates": [
+            {
+                "id": "other-ticket-id",
+                "description": "RAW-OTHER-TICKET-SECRET",
+                "status": "PENDING_APPROVAL",
+            }
+        ],
+        "duplicate_total": 7,
+        "tool_errors": {"search_sop_policy": "E" * 500},
+    }
+    snapshot = triage_worker.build_evidence_snapshot(context)
+    encoded = json.dumps(snapshot)
+    assert snapshot["duplicate_total"] == 7
+    assert snapshot["duplicate_sample_size"] == 1
+    assert snapshot["sla_counts"] == {"total_tickets": 12, "high_critical_count": 4}
+    assert len(snapshot["sop_matches"]) == 1
+    match = snapshot["sop_matches"][0]
+    assert match["sop_id"] == "SOP-101" and match["chunk_id"] == "SOP-101-S1"
+    assert len(match["snippet"]) <= 241 and match["snippet"].endswith("…")
+    assert len(snapshot["tool_errors"]["search_sop_policy"]) <= 201
+    assert "RAW-OTHER-TICKET-SECRET" not in encoded
+    assert "other-ticket-id" not in encoded
+
+    ticket = {"description": "Routine calibration scheduling request."}
+    outcome = TriageOutcome(TriageDecision.model_validate(BASE_DECISION), "ok")
+    with patch(
+        "workers.triage_worker.run_triage_with_retries", return_value=outcome
+    ):
+        _, triage_data, _ = triage_worker.triage_and_route(ticket, context)
+    assert triage_data["evidence"] == snapshot
+    assert "RAW-OTHER-TICKET-SECRET" not in json.dumps(triage_data)
+    return "evidence snapshot keeps bounded SOP metadata/counts and drops raw other-ticket text"
+
+
 def check_worker_defers_rate_limited_ticket():
     from prometheus_client import REGISTRY
 
@@ -1771,6 +1817,52 @@ def check_audit_append_only_trigger_defined():
     return "init_db creates append-only trigger after legacy seq migration"
 
 
+def check_list_tickets_route_exists():
+    import inspect
+    from app.main import app, list_tickets
+
+    routes = [
+        r for r in app.routes
+        if getattr(r, "path", "") == "/v1/tickets"
+        and "GET" in getattr(r, "methods", set())
+    ]
+    assert len(routes) == 1, f"Expected 1 GET /v1/tickets route, got {len(routes)}"
+    route = routes[0]
+    dep_names = [d.call.__name__ for d in route.dependant.dependencies if d.call]
+    assert "get_current_role" in dep_names, f"list route missing get_current_role: {dep_names}"
+    sig = inspect.signature(list_tickets)
+    assert "status" in sig.parameters and "limit" in sig.parameters, "list route missing status/limit params"
+    source = inspect.getsource(list_tickets)
+    assert "ge=1, le=100" in source, "list route limit not bounded 1..100"
+    assert "ORDER BY created_at DESC" in source, "list route not newest-first"
+    return "GET /v1/tickets exists with auth, validated status/limit, newest first"
+
+
+def check_actor_dependency_required():
+    import inspect
+    from app.main import app, require_actor_id
+    from fastapi import HTTPException
+
+    for suffix in ("/approve", "/reject"):
+        routes = [r for r in app.routes if getattr(r, "path", "").endswith(suffix)]
+        assert len(routes) == 1, f"Expected one {suffix} route"
+        dep_names = [d.call.__name__ for d in routes[0].dependant.dependencies if d.call]
+        assert "require_actor_id" in dep_names, f"{suffix} missing require_actor_id: {dep_names}"
+        source = inspect.getsource(routes[0].endpoint)
+        assert 'f"approver:{actor_id}"' in source, f"{suffix} audit actor missing approver prefix"
+        assert '"actor_id": actor_id' in source, f"{suffix} audit details missing actor_id"
+
+    assert require_actor_id(" Priya ") == "Priya"
+    for bad in (None, "", "   ", "x" * 65):
+        try:
+            require_actor_id(bad)
+        except HTTPException as exc:
+            assert exc.status_code == 422, (bad, exc.status_code)
+        else:
+            raise AssertionError(f"require_actor_id accepted {bad!r}")
+    return "approve/reject require X-Actor-Id (trimmed, max 64) and audit approver:<id>"
+
+
 def check_approve_route_exists():
     import inspect
     from app.main import app
@@ -2081,13 +2173,21 @@ def check_console_lists_all_api_endpoints():
         "/v1/tickets/{ticket_id}/reject",
     }
     assert api_paths == expected, f"Unexpected API surface: {sorted(api_paths)}"
+    ticket_methods = {
+        method
+        for route in app.routes
+        if getattr(route, "path", "") == "/v1/tickets"
+        for method in getattr(route, "methods", set())
+    }
+    assert ticket_methods == {"GET", "POST"}, f"/v1/tickets methods mismatch: {ticket_methods}"
     for path in sorted(expected):
         assert path in html, f"console missing endpoint {path}"
+    assert '"/v1/tickets?status=PENDING_APPROVAL&limit=50"' in html, "console missing list endpoint example"
     assert 'role="tab"' in html and "API tester" in html and "Inspector" in html and "Cases" in html
     assert "sessionStorage" in html and "localStorage" not in html
     assert "<script src" not in html and "https://" not in html and "@import" not in html
     assert 'X-API-Key' in html
-    return "all 6 endpoints and 3 tabs present; session-only keys; no external assets"
+    return "all 7 endpoints and 3 tabs present; session-only keys; no external assets"
 
 
 def check_console_report_parser_and_controls():
@@ -2117,6 +2217,15 @@ def check_console_report_parser_and_controls():
         "function closeKeys()",
         'event.key === "Escape"',
         "In scope",
+        'id="actor-id"',
+        "ensureActor()",
+        'headers: { "X-Actor-Id": actor }',
+        'id="pending-queue"',
+        'id="queue-refresh"',
+        'data-action="open-queue-ticket"',
+        "Evidence used",
+        'data-action="download-audit"',
+        "All seven HTTP endpoints",
     ):
         assert needle in html, f"console UI control missing: {needle}"
 
@@ -2148,6 +2257,59 @@ def check_console_report_parser_and_controls():
         f"parsed {report['name']} ({len(report['cases'])} rows, {len(report['summary'])} metrics); "
         "UI controls + service dropdown + keys close present"
     )
+
+
+def check_mcp_readonly_role_setup():
+    import inspect
+    from app import db, rag, mcp_server
+    from psycopg.rows import dict_row
+
+    db_source = inspect.getsource(db)
+    init_source = inspect.getsource(db.init_db)
+    assert "def get_mcp_conn" in db_source, "get_mcp_conn missing"
+    assert 'os.getenv("MCP_DATABASE_URL")' in inspect.getsource(db.get_mcp_conn)
+    for needle in (
+        "MCP_RO_PASSWORD",
+        "CREATE ROLE mcp_ro",
+        "ALTER ROLE mcp_ro SET default_transaction_read_only = on",
+        "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM mcp_ro",
+        "GRANT SELECT ON TABLE sop_chunks, tickets TO mcp_ro",
+    ):
+        assert needle in init_source, f"init_db missing read-only role setup: {needle}"
+
+    mcp_source = inspect.getsource(mcp_server)
+    assert "from app.db import get_mcp_conn" in mcp_source
+    assert "from app.db import get_conn" not in mcp_source, "MCP server still imports superuser get_conn"
+    assert "conn_factory=get_mcp_conn" in mcp_source
+    assert "get_conn()" not in mcp_source
+
+    rag_source = inspect.getsource(rag.hybrid_search)
+    assert "conn_factory" in rag_source and "(conn_factory or get_conn)()" in rag_source
+
+    agent_source = inspect.getsource(__import__("app.agent", fromlist=["gather_mcp_context"]).gather_mcp_context)
+    assert 'server_env["MCP_DATABASE_URL"]' in agent_source
+    assert 'server_env["DATABASE_URL"]' not in agent_source, "MCP subprocess still receives superuser DATABASE_URL"
+
+    with patch.dict(os.environ, {}, clear=True):
+        try:
+            db.get_mcp_conn()
+        except RuntimeError as exc:
+            assert "MCP_DATABASE_URL" in str(exc)
+        else:
+            raise AssertionError("get_mcp_conn accepted missing MCP_DATABASE_URL")
+    with patch.dict(
+        os.environ,
+        {"MCP_DATABASE_URL": "postgresql://mcp_ro:pw@db:5432/triage"},
+        clear=True,
+    ):
+        with patch("app.db.psycopg.connect") as connect:
+            connect.return_value = "sentinel"
+            assert db.get_mcp_conn() == "sentinel"
+            connect.assert_called_once_with(
+                "postgresql://mcp_ro:pw@db:5432/triage",
+                row_factory=dict_row,
+            )
+    return "MCP tools use MCP_DATABASE_URL; mcp_ro setup grants SELECT only on sop_chunks/tickets"
 
 
 def main():
@@ -2265,6 +2427,7 @@ def main():
     run_group(12, "Day 18 worker routing seam", [
         ("worker passes original description", check_worker_routes_with_original_ticket_description),
         ("worker persists boundary flags", check_worker_persists_boundary_flags),
+        ("evidence snapshot is bounded and excludes other tickets", check_worker_evidence_snapshot_is_bounded),
         ("rate limits defer using Retry-After", check_worker_defers_rate_limited_ticket),
         ("persisted deferral survives Redis failure", check_worker_preserves_persisted_deferral_if_redis_fails),
         ("rate-limit deferrals are capped", check_worker_caps_rate_limit_deferrals),
@@ -2293,6 +2456,8 @@ def main():
     ])
     run_group(15, "Day 21 approve/reject endpoints (offline)", [
         ("audit_events append-only trigger defined after migration", check_audit_append_only_trigger_defined),
+        ("GET /v1/tickets list route exists with auth/validation", check_list_tickets_route_exists),
+        ("approve/reject require X-Actor-Id and audit actor", check_actor_dependency_required),
         ("approve route exists and uses require_approver", check_approve_route_exists),
         ("reject route exists and uses require_approver", check_reject_route_exists),
         ("approve UPDATE has PENDING_APPROVAL guard", check_approve_update_guard),
@@ -2315,8 +2480,12 @@ def main():
     run_group(17, "Demo console (offline)", [
         ("GET /console registered outside schema, no auth dependency", check_console_route_registered),
         ("handler injects data and never embeds keys", check_console_handler_injects_data),
-        ("all 6 API endpoints listed, tabs, no external assets", check_console_lists_all_api_endpoints),
+        ("all 7 API endpoints listed, tabs, no external assets", check_console_lists_all_api_endpoints),
         ("latest report parsed and UI controls present", check_console_report_parser_and_controls),
+    ])
+
+    run_group(18, "Task 13 read-only MCP role (offline)", [
+        ("MCP tools use MCP_DATABASE_URL and SELECT-only mcp_ro", check_mcp_readonly_role_setup),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")

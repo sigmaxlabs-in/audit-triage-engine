@@ -1,14 +1,22 @@
 [step] load console
-[cases] 20 rows, report run_report_8.md, service dropdown, no embedded keys
+[cases] 20 rows, report run_report_9.md, service dropdown, no embedded keys
 [step] open recorded case in inspector
-[step] API tester: health + metrics + six endpoints listed
+[step] API tester: health + metrics + seven endpoints listed
 [api tester] health 200, metrics 200 with triage metrics
+[step] missing key warning is shown once
 [step] save keys for the tab
 [keys] stored in sessionStorage; Close button and Escape dismiss panel
+[step] API tester list endpoint
+[api tester] GET /v1/tickets?status=PENDING_APPROVAL returned 200
+[step] pending approvals queue loads
+[queue] approve ticket is listed in pending queue
 [step] live submit from composer (waits for worker, up to ~195 s)
-[live submit] Ticket d5871ffa-42da-40be-b966-4a38f3cd87a6 routed to PENDING_APPROVAL in 8 s.
-[step] load existing PENDING_APPROVAL ticket and approve in one click
-[approve] PENDING_APPROVAL -> EXECUTED, audit events +1
+[live submit] Ticket 2488f259-239e-4d82-b2a3-5f6e7b217448 routed to AUTO_APPROVED in 4 s.
+[step] open PENDING_APPROVAL ticket from queue and approve in one click
+[queue] opened ticket from pending queue row
+[approve] PENDING_APPROVAL -> EXECUTED, audit events +1, queue refreshed
+[step] download audit JSON
+[export] ticket-8e15f656-596e-427f-98ec-56f910cd8b55.json includes ticket + 6 audit events
 [step] load second PENDING_APPROVAL ticket and reject with required reason
 [reject] PENDING_APPROVAL -> REJECTED with audited reason, empty reason blocked
 [step] API tester GET ticket
@@ -20,13 +28,18 @@ SUMMARY {
   "url": "http://localhost:8000/console",
   "liveSubmitRequested": true,
   "liveSubmit": "routed",
-  "approveTicketId": "5d32feb0-3cce-4f45-8a89-7bcc7a5b88d8",
-  "rejectTicketId": "afbb73b1-aec7-4746-821e-57747b8cf6cc",
-  "reportName": "run_report_8.md",
-  "liveTicketId": "d5871ffa-42da-40be-b966-4a38f3cd87a6",
-  "liveStatusText": "Ticket d5871ffa-42da-40be-b966-4a38f3cd87a6 routed to PENDING_APPROVAL in 8 s.",
+  "approveTicketId": "8e15f656-596e-427f-98ec-56f910cd8b55",
+  "rejectTicketId": "73ac8d61-e1ed-43d9-8f40-bba5192dd216",
+  "getTicketId": null,
+  "reportName": "run_report_9.md",
+  "liveTicketId": "2488f259-239e-4d82-b2a3-5f6e7b217448",
+  "liveStatusText": "Ticket 2488f259-239e-4d82-b2a3-5f6e7b217448 routed to AUTO_APPROVED in 4 s.",
   "approved": true,
   "approveEventsAdded": 1,
+  "auditExport": {
+    "file": "ticket-8e15f656-596e-427f-98ec-56f910cd8b55.json",
+    "auditEvents": 6
+  },
   "rejected": true,
   "mobile": {
     "casesOverflow": false,

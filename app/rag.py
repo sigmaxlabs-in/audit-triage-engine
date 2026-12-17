@@ -71,7 +71,7 @@ def ingest_sops(*, force: bool = False) -> Dict:
 
     corpus_hash = compute_corpus_hash(chunks)
 
-    conn = get_conn()
+    conn = (conn_factory or get_conn)()
     try:
         register_vector(conn)
         with conn.cursor() as cur:
@@ -156,7 +156,7 @@ def ingest_sops(*, force: bool = False) -> Dict:
         conn.close()
 
 
-def hybrid_search(query: str, top_k: int = 3) -> List[Dict]:
+def hybrid_search(query: str, top_k: int = 3, conn_factory=None) -> List[Dict]:
     q_vec = list(get_embedder().embed([query]))[0].tolist()
     sql = """
         WITH vec_search AS (
@@ -206,7 +206,7 @@ def hybrid_search(query: str, top_k: int = 3) -> List[Dict]:
         LIMIT %s
     """
 
-    conn = get_conn()
+    conn = (conn_factory or get_conn)()
     try:
         register_vector(conn)
         with conn.cursor() as cur:

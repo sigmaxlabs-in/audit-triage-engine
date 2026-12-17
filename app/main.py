@@ -4,9 +4,10 @@ import os
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 import redis
-from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
@@ -14,6 +15,19 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from app.auth import get_current_role, require_approver, validate_api_keys
 from app.agent import VALID_TRANSITIONS
 from app.db import get_conn, init_db, log_audit_event
+
+
+TicketStatus = Literal[
+    "RECEIVED",
+    "PROCESSING",
+    "CONTEXT_GATHERED",
+    "TRIAGED",
+    "PENDING_APPROVAL",
+    "AUTO_APPROVED",
+    "EXECUTED",
+    "REJECTED",
+    "FAILED",
+]
 
 # Assert FSM transitions are legal at startup
 assert "EXECUTED" in VALID_TRANSITIONS["PENDING_APPROVAL"], "FSM missing PENDING_APPROVAL -> EXECUTED"
@@ -237,9 +251,6 @@ def create_ticket(
     return {"ticket_id": str(ticket_id), "status": "RECEIVED"}
 
 
-from pydantic import BaseModel, ConfigDict, Field
-
-
 class ApproveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     note: str | None = None
@@ -248,6 +259,72 @@ class ApproveRequest(BaseModel):
 class RejectRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     reason: str = Field(min_length=1)
+
+
+def require_actor_id(
+    x_actor_id: str | None = Header(default=None, alias="X-Actor-Id"),
+) -> str:
+    actor_id = (x_actor_id or "").strip()
+    if not actor_id:
+        raise HTTPException(
+            status_code=422,
+            detail="X-Actor-Id header is required",
+        )
+    if len(actor_id) > 64:
+        raise HTTPException(
+            status_code=422,
+            detail="X-Actor-Id must be at most 64 characters",
+        )
+    return actor_id
+
+
+@app.get("/v1/tickets")
+def list_tickets(
+    status: TicketStatus | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=100),
+    _role: str = Depends(get_current_role),
+):
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, service_name, status, triage_result, created_at
+                FROM tickets
+                WHERE (%s::text IS NULL OR status = %s::text)
+                ORDER BY created_at DESC, id DESC
+                LIMIT %s
+                """,
+                (status, status, limit),
+            )
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+
+    tickets = []
+    for row in rows:
+        triage_result = row["triage_result"]
+        if not isinstance(triage_result, dict):
+            triage_result = {}
+        tickets.append(
+            {
+                "id": str(row["id"]),
+                "service_name": row["service_name"],
+                "status": row["status"],
+                "created_at": row["created_at"],
+                "severity": triage_result.get("severity"),
+                "category": triage_result.get("category"),
+                "confidence_score": triage_result.get("confidence_score"),
+                "in_scope": triage_result.get("in_scope"),
+            }
+        )
+
+    return {
+        "tickets": tickets,
+        "count": len(tickets),
+        "limit": limit,
+        "status": status,
+    }
 
 
 @app.get("/v1/tickets/{ticket_id}")
@@ -294,6 +371,7 @@ def approve_ticket(
     ticket_id: uuid.UUID,
     payload: ApproveRequest | None = None,
     _role: str = Depends(require_approver),
+    actor_id: str = Depends(require_actor_id),
 ):
     conn = get_conn()
     try:
@@ -322,13 +400,16 @@ def approve_ticket(
                     detail=f"Ticket is not in PENDING_APPROVAL (current: {row['status']})",
                 )
 
+        details = {"actor_id": actor_id}
+        if payload and payload.note:
+            details["note"] = payload.note
         log_audit_event(
             conn,
             ticket_id,
             "PENDING_APPROVAL",
             "EXECUTED",
-            "approver",
-            {"note": payload.note} if payload and payload.note else {},
+            f"approver:{actor_id}",
+            details,
         )
         conn.commit()
     except HTTPException:
@@ -348,6 +429,7 @@ def reject_ticket(
     ticket_id: uuid.UUID,
     payload: RejectRequest,
     _role: str = Depends(require_approver),
+    actor_id: str = Depends(require_actor_id),
 ):
     conn = get_conn()
     try:
@@ -381,8 +463,8 @@ def reject_ticket(
             ticket_id,
             "PENDING_APPROVAL",
             "REJECTED",
-            "approver",
-            {"reason": payload.reason},
+            f"approver:{actor_id}",
+            {"reason": payload.reason, "actor_id": actor_id},
         )
         conn.commit()
     except HTTPException:
