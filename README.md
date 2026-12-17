@@ -47,7 +47,7 @@ The diagram is retained from the handbook as a target blueprint. Its `FastMCP` l
 | Hybrid SOP retrieval | Recall@3: **10/10 (100%)**; top-3 results had unique SOP IDs in **10/10 queries** | `docker compose exec -T api python scripts/test_rag.py` |
 | SOP re-ingest & version stamp | **3/3 live checks**: stale chunk removed, unchanged re-run skips embedding/writes, `--check` exits 0 fresh / 1 stale; live ticket persisted `triage_result.sop_version` = 12-char `corpus_hash` prefix | `docker compose exec -T api python scripts/test_rag.py` |
 | Offline triage checker | **17/17 groups, exit 0** | `docker compose run --rm --no-deps -T api python scripts/check_triage.py` |
-| Demo console (`GET /console`) | Single-page Cases / API tester / Inspector; all 6 endpoints; keys session-only; no external assets. Playwright 2026-12-16: live submit routed `PENDING_APPROVAL` in 10 s; one-click approve `PENDING_APPROVAL → EXECUTED` (+1 audit event); reject with required reason audited; 0 console/page errors; mobile 390px no page overflow ([`docs/console/README.md`](docs/console/README.md), [`test-run.log`](docs/console/test-run.log)) | `node scripts/test_console.cjs` (test-time Playwright; see `docs/console/README.md`) |
+| Demo console (`GET /console`) | Single-page Cases / API tester / Inspector; all 6 endpoints; service dropdown; keys session-only with Close/Escape; no external assets. Playwright 2026-12-17: live submit routed `PENDING_APPROVAL` in 6 s; one-click approve `PENDING_APPROVAL → EXECUTED` (+1 audit event); reject with required reason audited; 0 console/page errors; mobile 390px no page overflow ([`docs/console/README.md`](docs/console/README.md), [`test-run.log`](docs/console/test-run.log)) | `node scripts/test_console.cjs` (test-time Playwright; see `docs/console/README.md`) |
 | Indexed SOP chunks | **20** | `docker compose exec -T db psql -U postgres -d triage -c "SELECT COUNT(*) FROM sop_chunks;"` |
 | Embedding dimensions | **384** | `docker compose exec -T db psql -U postgres -d triage -c "SELECT MIN(vector_dims(embedding)), MAX(vector_dims(embedding)) FROM sop_chunks WHERE embedding IS NOT NULL;"` |
 | Hybrid ranking | pgvector cosine + PostgreSQL `ts_rank` full-text ranking combined with reciprocal-rank fusion (not BM25 proper) | `grep -nE "embedding <=>|ts_rank|rrf_score" app/rag.py` |
@@ -132,7 +132,7 @@ Requirements: Docker Compose and curl.
 
 ### Demo console (local)
 
-Open `http://localhost:8000/console` for a calm three-tab page: **Cases** (all 20 golden cases, latest recorded run column, composer with suggestion chips), **API tester** (all six HTTP endpoints with examples), and **Inspector** (decision, cited SOPs, safety fields, audit timeline, raw JSON, open-ticket lookup, one-click approve/reject for `PENDING_APPROVAL`).
+Open `http://localhost:8000/console` for a calm three-tab page: **Cases** (all 20 golden cases, latest recorded run column, composer with a service dropdown and suggestion chips), **API tester** (all six HTTP endpoints with examples), and **Inspector** (decision, cited SOPs, safety fields, audit timeline, raw JSON, open-ticket lookup, one-click approve/reject for `PENDING_APPROVAL`). The **API keys** panel has an explicit **Close** button (and **Esc** dismisses it).
 
 - Click **API keys** and paste the submitter/approver keys from `.env`; they stay in this tab's `sessionStorage` and are never embedded in served HTML.
 - The page is an unauthenticated local demo (it only exposes synthetic cases and the latest report); Swagger at `/docs`, curl, and SQL remain the reference path.

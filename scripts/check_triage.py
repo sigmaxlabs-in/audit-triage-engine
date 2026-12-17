@@ -5,6 +5,7 @@ import copy
 import io
 import json
 import os
+import re
 import sys
 import uuid
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
@@ -2061,9 +2062,38 @@ def check_console_report_parser_and_controls():
         'id="ticket-form"',
         'id="api-form"',
         "function esc(",
+        'id="keys-close"',
+        "function closeKeys()",
+        'event.key === "Escape"',
     ):
         assert needle in html, f"console UI control missing: {needle}"
-    return f"parsed {report['name']} ({len(report['cases'])} rows, {len(report['summary'])} metrics); UI controls present"
+
+    service_select = re.search(
+        r'<select id="ticket-service" name="service_name" required>(.*?)</select>',
+        html,
+        re.DOTALL,
+    )
+    assert service_select, "service name dropdown missing"
+    service_values = re.findall(r'<option value="([^"]+)"', service_select.group(1))
+    expected_services = [
+        "billing",
+        "cold-storage",
+        "engineering",
+        "facilities",
+        "finance",
+        "hr",
+        "it",
+        "manufacturing",
+        "procurement",
+        "quality",
+    ]
+    assert service_values == expected_services, f"service dropdown options mismatch: {service_values}"
+    assert '<input id="ticket-service"' not in html, "service name is still a free-text input"
+    assert 'service: "cold-storage"' in html, "freezer chip service not canonical"
+    return (
+        f"parsed {report['name']} ({len(report['cases'])} rows, {len(report['summary'])} metrics); "
+        "UI controls + service dropdown + keys close present"
+    )
 
 
 def main():

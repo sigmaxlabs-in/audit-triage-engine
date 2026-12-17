@@ -82,11 +82,17 @@ function log(step, detail) {
     const reportLine = await page.locator("#report-line").textContent();
     assert(reportLine.includes("run_report_6.md"), "latest report name visible");
     assert(reportLine.includes("Schema pass: 19/20"), "recorded schema summary visible");
+    const serviceTag = await page.locator("#ticket-service").evaluate((el) => el.tagName);
+    assert(serviceTag === "SELECT", "service name is a dropdown");
+    const serviceValues = await page.locator("#ticket-service option").evaluateAll((opts) => opts.map((o) => o.value));
+    const expectedServices = ["billing", "cold-storage", "engineering", "facilities", "finance", "hr", "it", "manufacturing", "procurement", "quality"];
+    assert(JSON.stringify(serviceValues) === JSON.stringify(expectedServices), "canonical service dropdown options");
+    assert((await page.locator("#ticket-service").inputValue()) === "quality", "default service is quality");
 
     const served = await (await fetch(BASE)).text();
     assert(!served.includes("__CONSOLE_BOOTSTRAP__"), "bootstrap placeholder replaced");
     assert(!served.includes(submitKey) && !served.includes(approverKey), "API keys never embedded in served HTML");
-    log("cases", "20 rows, report summary, no embedded keys");
+    log("cases", "20 rows, report summary, service dropdown, no embedded keys");
     await page.screenshot({ path: path.join(SHOTS, "01-cases-desktop.png"), fullPage: true, animations: "disabled" });
 
     log("step", "open recorded case in inspector");
@@ -134,13 +140,25 @@ function log(step, detail) {
       sessionStorage.getItem("console.approver") || ""
     ].map((v) => v.length));
     assert(storedLengths[0] === submitKey.length && storedLengths[1] === approverKey.length, "keys in sessionStorage only");
+    await page.locator("#keys-close").click();
+    await page.locator("#keys-panel").waitFor({ state: "hidden" });
+    assert((await page.locator("#keys-toggle").getAttribute("aria-expanded")) === "false", "keys panel collapsed via Close");
+    assert(await page.evaluate(() => document.activeElement && document.activeElement.id === "keys-toggle"),
+      "focus returns to API keys button after Close");
     await page.locator("#keys-toggle").click();
-    log("keys", "stored in sessionStorage, panel collapsed");
+    await page.locator("#keys-panel").waitFor({ state: "visible" });
+    await page.keyboard.press("Escape");
+    await page.locator("#keys-panel").waitFor({ state: "hidden" });
+    assert((await page.locator("#keys-toggle").getAttribute("aria-expanded")) === "false", "keys panel collapsed via Escape");
+    log("keys", "stored in sessionStorage; Close button and Escape dismiss panel");
 
     if (liveSubmit) {
       log("step", "live submit from composer (waits for worker, up to ~195 s)");
       await page.locator("#tab-cases").click();
+      await page.locator('.chip', { hasText: "Freezer temperature excursion" }).click();
+      assert((await page.locator("#ticket-service").inputValue()) === "cold-storage", "freezer chip selects cold-storage");
       await page.locator('.chip', { hasText: "Routine calibration request" }).click();
+      assert((await page.locator("#ticket-service").inputValue()) === "quality", "routine chip selects quality");
       await page.locator("#ticket-submit").click();
       const outcome = await page.waitForFunction(() => {
         const line = document.getElementById("status-line");

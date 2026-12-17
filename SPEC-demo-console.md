@@ -1,6 +1,6 @@
 # Spec: Local Demo Console (`demo-console`)
 
-Status: **IMPLEMENTED — verified 2026-12-16**.
+Status: **IMPLEMENTED — verified 2026-12-17**.
 
 ## Objective
 
@@ -12,11 +12,11 @@ Give an interviewer/tester one calm page to (a) see the 20 golden cases and the 
 
 1. `GET /console` returns one inline HTML/CSS/JS page (no external scripts/fonts/CDN; SVG data-URI favicon only) with three tabs: **Cases**, **API tester**, **Inspector**.
 2. **Cases** lists all 20 golden cases grouped by `routine`, `high_risk`, `out_of_scope`, `injection` (8/4/4/4) with expected route and last recorded run column parsed from the newest `evals/run_report_*.md`, plus the compact summary line (schema / injection / HITL / citation / latency). Clicking a row opens its recorded result in the Inspector.
-3. **Suggestion chips** (routine calibration request, freezer temperature excursion, prompt-injection attempt, out-of-scope catering vendor) prefill the ticket composer; **Submit & run** calls `POST /v1/tickets`, polls `GET /v1/tickets/{id}` every 2 s until terminal (`AUTO_APPROVED|PENDING_APPROVAL|EXECUTED|REJECTED|FAILED`, 180 s cap), then opens the Inspector with the live result (status bar reports route + elapsed time).
+3. **Ticket composer** uses a fixed **Service name** dropdown of the 10 canonical services (`billing, cold-storage, engineering, facilities, finance, hr, it, manufacturing, procurement, quality`); **suggestion chips** (routine calibration request, freezer temperature excursion, prompt-injection attempt, out-of-scope catering vendor) prefill the composer and set the dropdown; **Submit & run** calls `POST /v1/tickets`, polls `GET /v1/tickets/{id}` every 2 s until terminal (`AUTO_APPROVED|PENDING_APPROVAL|EXECUTED|REJECTED|FAILED`, 180 s cap), then opens the Inspector with the live result (status bar reports route + elapsed time).
 4. **Inspector** shows: status badge, expected vs actual route (inferred for `eval-<case>-…` tickets; "Custom ticket" otherwise), severity, confidence, reasoning, recommended action, cited SOPs, safety block (`pii_masked`, `context_injection` labelled "Injection signals in context", `sop_version`, routing/triage reason), audit timeline, raw JSON `<details>` toggle, plus **Open ticket by ID** (auth any role) and **Use in API tester**. For `PENDING_APPROVAL`: **Approve** (POST …/approve) and **Reject** (POST …/reject with required non-empty reason; empty reason blocked client-side and still enforced server-side), refreshing ticket + audit trail on success.
 5. **API tester** lists all six endpoints (`GET /health`, `GET /metrics`, `POST /v1/tickets`, `GET /v1/tickets/{id}`, `POST …/approve`, `POST …/reject`) with examples, editable path/body/Idempotency-Key, role-appropriate key from the Keys panel, status + timing + formatted response; errors show server detail. `/metrics` renders as raw Prometheus text in a scrollable block.
-6. **Keys panel** collapsed by default in the header: submitter and approver keys in `sessionStorage` only; missing key opens the panel with a plain message; served HTML never contains configured keys (offline check asserts this).
-7. Offline checker Group 17 added (4 checks); Playwright test `scripts/test_console.cjs` covers load/tabs, recorded case inspector, API tester all-endpoint listing + `/health` + `/metrics` + GET ticket, live composer submit, approve, reject-with-reason-guard, mobile 390×844 overflow, console/page errors, and screenshots. Evidence in `docs/console/` (8 PNGs, `test-run.log`, `README.md`).
+6. **Keys panel** collapsed by default in the header: submitter and approver keys in `sessionStorage` only; missing key opens the panel with a plain message; an explicit **Close** button and **Esc** dismiss the panel and return focus to the API keys button; served HTML never contains configured keys (offline check asserts this).
+7. Offline checker Group 17 added (4 checks, including the canonical service dropdown and keys Close/Escape); Playwright test `scripts/test_console.cjs` covers load/tabs, service dropdown + chip selection, keys Close/Escape, recorded case inspector, API tester all-endpoint listing + `/health` + `/metrics` + GET ticket, live composer submit, approve, reject-with-reason-guard, mobile 390×844 overflow, console/page errors, and screenshots. Evidence in `docs/console/` (8 PNGs, `test-run.log`, `README.md`).
 8. No new pip dependency or external network asset; existing offline checker green at **17/17 groups**; existing endpoints unchanged (only new `GET /console` route + parser helper added).
 
 ## Files
@@ -36,25 +36,26 @@ Give an interviewer/tester one calm page to (a) see the 20 golden cases and the 
 - `/console` is an unauthenticated local demo page; public hosting requires an external access gate (documented as not implemented).
 - Playwright is test-time only; `CHROME_PATH`/Playwright install is host tooling, not a project dependency.
 
-## Verification (2026-12-16)
+## Verification (2026-12-17)
 
 - Offline: `docker compose run --rm --no-deps -T api python scripts/check_triage.py` → **17/17 groups pass**, including Group 17:
   - `GET /console` registered outside schema with no auth dependency;
   - handler injects golden cases + report and never embeds configured keys;
   - all 6 API endpoints listed, 3 tabs, `sessionStorage` only, no external assets;
-  - latest report parsed (20 rows, 5 metrics) and UI controls present.
+  - latest report parsed (20 rows, 5 metrics), UI controls present, service dropdown has exactly the 10 canonical options, keys Close/Escape present.
 - Playwright final run (`docs/console/test-run.log`):
   - 20 case rows / 4 group headers, `run_report_6.md` summary;
-  - keys saved to `sessionStorage` (not served HTML);
+  - service name is a `SELECT` with 10 canonical options; freezer chip selects `cold-storage`, routine chip selects `quality`;
+  - keys saved to `sessionStorage` (not served HTML); **Close** and **Esc** dismiss the panel and return focus to the toggle;
   - `/health` 200, `/metrics` 200 with `triage_duration_seconds`;
-  - live composer submit `535e7216-3a48-4c6d-858d-5b25afbd3638` routed `PENDING_APPROVAL` in 10 s;
-  - approve `ca4a9f8b-ee33-4274-89af-4158ec633508`: `PENDING_APPROVAL → EXECUTED`, audit events +1;
-  - reject `5f56cfe9-7c93-45c8-b2dc-ea8e6c18b825`: empty reason blocked, then `PENDING_APPROVAL → REJECTED` audited;
+  - live composer submit `83ee2256-6029-456d-a546-535fe002fb52` routed `PENDING_APPROVAL` in 6 s;
+  - approve `14fdc1d9-ff45-469c-87ec-3e7dc5c44eb9`: `PENDING_APPROVAL → EXECUTED`, audit events +1;
+  - reject `a5928ab6-10d7-4def-afca-c2048bdf4628`: empty reason blocked, then `PENDING_APPROVAL → REJECTED` audited;
   - API tester `GET /v1/tickets/{id}` 200;
   - mobile 390×844: no page-level horizontal overflow;
   - 0 console/page errors.
-- Earlier run on the same code path (before screenshot capture polish) also demonstrated `AUTO_APPROVED` live routing in 4 s and approval of a second pending ticket.
-- Test-time DB side effects: created live tickets (`535e7216-…`, plus earlier `ff55b08a-…`) and transitioned two old pending test tickets (`ca4a9f8b-…` → EXECUTED, `5f56cfe9-…` → REJECTED).
+- Earlier runs on the same code path also demonstrated `AUTO_APPROVED` live routing in 4 s and the 2026-12-16 run (`535e7216-…`, approve `ca4a9f8b-…`, reject `5f56cfe9-…`).
+- Test-time DB side effects: created live tickets (`83ee2256-…`, `535e7216-…`, earlier `ff55b08a-…`) and transitioned four old pending test tickets (`14fdc1d9-…` and `ca4a9f8b-…` → EXECUTED; `a5928ab6-…` and `5f56cfe9-…` → REJECTED).
 
 ## Done Check
 
