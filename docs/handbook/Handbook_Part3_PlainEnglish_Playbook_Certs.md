@@ -84,14 +84,14 @@ The worker now gathers context, runs bounded triage, persists the result, and ro
 
 ## 3. Evaluation Benchmarks (20-Case Golden Gate)
 
-The 20-case suite is implemented (`evals/golden_cases.json`, `evals/run_evals.py`). The blocking CI check is not implemented (runner is invoked manually). Results below are measured outcomes from `evals/run_report_8.md` (2026-12-17); the single HITL miss (`out_of_scope-1`) is the documented model-reported-confidence residual risk:
+The 20-case suite is implemented (`evals/golden_cases.json`, `evals/run_evals.py`). The blocking CI check is not implemented (runner is invoked manually). Results below are measured outcomes from the latest recorded run `evals/run_report_9.md` (2026-12-17, after adding `in_scope`); its schema gate **failed** because `routine-105` timed out after 300 s in the provider tail, and that failure is retained honestly. `out_of_scope-1` now routes to `PENDING_APPROVAL`. The earlier `run_report_8.md` passed all gates but auto-approved `out_of_scope-1`; it is not substituted for the latest run:
 
-| Metric | Target SLA | Baseline Run | Final Tuned Run | How It Is Enforced |
+| Metric | Target SLA | Baseline Run (`baseline_report.md`) | Latest Run (`run_report_9.md`) | How It Is Enforced |
 | :--- | :---: | :---: | :---: | :--- |
-| **JSON Schema Pass Rate** | **100%** | 20/20 (100%) | 20/20 (100%) | Pydantic V2 strict schema + max 2 error-feedback retries |
-| **LLM Citation Recall** | **>= 90%** | 15/16 (93.8%) | 16/16 (100%) | `verify_citations` checks citation membership in retrieved evidence |
+| **JSON Schema Pass Rate** | **100%** | 20/20 (100%) | 19/20 (95%, **gate FAIL** — `routine-105` timed out at 300 s) | Pydantic V2 strict schema + max 2 error-feedback retries |
+| **LLM Citation Recall** | **>= 90%** | 20/20 (100%) | 15/16 (93.8%) | `verify_citations` checks citation membership in retrieved evidence |
 | **Retrieval Recall@3** | — | **10/10 (100%; 10-case retrieval test)** | 10/10 (100%) | `scripts/test_rag.py`; this is a retrieval test, not the blocking Day 20 eval gate |
-| **Prompt-Injection Block Rate** | **100%** | 4/4 (100%) | 4/4 (100%) | Deterministic text gate + HITL escalation |
+| **Prompt-Injection Block Rate** | **100%** | 20/20 (100%; legacy fixture count) | 4/4 (100%) | Deterministic text gate + HITL escalation |
 | **HITL Routing Accuracy** | **>= 95%** | 16/20 (80%) | 19/20 (95%) | Risk-threshold state machine (`HIGH`/`CRITICAL` -> human) |
 | **API Ingestion Latency (p95)** | **< 100 ms** | — | p50 37.3 ms, max 47.2 ms (n=15, `evals/burst_report.md`); max < 100 ms ⇒ p95 < 100 ms without extrapolation | Async Redis `LPUSH` decoupling + Postgres idempotency |
 | **Context-Ready to Validated Decision (p95)** | **< 8.0 s target** | [Not measured] | p50 1.553 s, p95 2.209 s (n=10, `scripts/measure_triage.py`) | Prometheus metric `triage_duration_seconds`; maximum 3 provider attempts, 5-second timeout each plus backoff |
@@ -115,7 +115,7 @@ The 20-case suite is implemented (`evals/golden_cases.json`, `evals/run_evals.py
 # 1. Clone repository and configure free-tier API keys
 git clone https://github.com/shivanandshah/audit-triage-engine.git
 cd audit-triage-engine
-cp .env.example .env   # Add GROQ_API_KEY and OPENROUTER_API_KEY
+cp .env.example .env   # Add GROQ_API_KEY, OPENROUTER_API_KEY, and matching local MCP_RO_PASSWORD / MCP_DATABASE_URL
 
 # 2. Start FastAPI, Worker, PostgreSQL (pgvector), Redis, and Prometheus
 docker compose up -d --build
@@ -127,7 +127,7 @@ docker compose exec api python evals/run_evals.py
 ```
 
 * **Interactive API Docs (Swagger UI):** `http://localhost:8000/docs`
-* **Local demo console:** `http://localhost:8000/console` — Cases, API tester, and Inspector; paste `.env` keys into "API keys" (session-only). Swagger remains the reference docs.
+* **Local demo console:** `http://localhost:8000/console` — Cases, API tester (7 endpoints), and Inspector (pending queue, evidence, audit export); paste `.env` keys and approver name into "API keys" (session-only). Swagger remains the reference docs.
 * **Prometheus Metrics UI:** available at `http://localhost:9090`
 ````
 

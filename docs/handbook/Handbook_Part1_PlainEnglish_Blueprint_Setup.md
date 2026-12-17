@@ -22,7 +22,7 @@ Before writing a single line of code, read this table once. Every "scary" engine
 | **Idempotency Key** | **Duplicate-receipt blocker** | A unique ID sent by the caller (`Idempotency-Key: req-123`). If bad Wi-Fi makes them send the same ticket twice, we return the first ticket instead of creating a duplicate. |
 | **Redis Queue (`LPUSH` / `BLMOVE` / `LREM`)** | **Kitchen ticket spike** | The API drops the `ticket_id` into `triage_queue`; the worker atomically moves the oldest ID into `triage_processing` and acknowledges it only after processing returns. |
 | **Hybrid Search (`pgvector` + PostgreSQL full-text search)** | **Librarian using both Index + Meaning** | Combines exact keyword matching (finds `"SOP-202"` even if phrasing differs) with meaning matching (knows `"too warm"` means `"temperature excursion"`). |
-| **MCP SDK (`MCPServer`)** | **USB-C port for AI tools** | The prototype exposes three narrow, read-only tools (`search_sop_policy`, `get_service_sla_stats`, `check_duplicate_tickets`). |
+| **MCP SDK (`MCPServer`)** | **USB-C port for AI tools** | The prototype exposes three narrow, read-only tools (`search_sop_policy`, `get_service_sla_stats`, `check_duplicate_tickets`). They connect through `MCP_DATABASE_URL` using the SELECT-only `mcp_ro` role; API/worker keep `DATABASE_URL`. |
 | **Finite State Machine (FSM)** | **Board game with strict arrows** | Forces every ticket along legal paths (`RECEIVED -> CONTEXT_GATHERED -> TRIAGED -> PENDING_APPROVAL/AUTO_APPROVED`). The AI cannot jump straight to `EXECUTED`. |
 | **Human-in-the-Loop (HITL)** | **Manager override key** | Approval routing implemented; `POST /v1/tickets/{id}/approve|reject` with `require_approver` role, audit trail, and 403/404/409/422 guards. High-risk tickets route to `PENDING_APPROVAL` for human review. |
 | **Prometheus (`GET /metrics`)** | **Car dashboard gauges** | Implemented: `tickets_total`, `triage_duration_seconds`, `llm_validation_retries_total`, `triage_abandoned_total`. Worker exposes `:9100`, API exposes `:8000/metrics`. |
@@ -77,7 +77,7 @@ In regulated companies (life sciences, healthcare, logistics, fintech), teams ge
 
 ### Who Uses This Product?
 1. **Submitter (`replace-with-local-submitter-key`):** Any team member or system reporting an issue. Gets an instant tracking ID without waiting for AI.
-2. **Approver:** A compliance or operations manager who reviews flagged tickets via `POST /v1/tickets/{id}/approve|reject` with `require_approver` role auth, optional `note` / required `reason`, and audit trail (`actor=approver`).
+2. **Approver:** A compliance or operations manager who reviews flagged tickets via the pending queue (`GET /v1/tickets?status=PENDING_APPROVAL&limit=50`) and `POST /v1/tickets/{id}/approve|reject` with `require_approver` role auth, required asserted `X-Actor-Id` (trimmed non-empty, max 64), optional `note` / required `reason`, and audit trail (`actor=approver:<actor_id>` with `actor_id` in details; asserted, not SSO).
 3. **Product & Platform Owner (You):** Prometheus monitoring (`/metrics` on API, `:9100` on worker) and the 20-case evaluation suite (`evals/run_evals.py`) are implemented.
 
 ### Non-Negotiable Rules & Release Targets

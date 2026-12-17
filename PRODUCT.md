@@ -13,7 +13,7 @@ Existing FastAPI app serves a single static HTML/CSS/JS console at `GET /console
 ## Users
 
 - **Submitter:** reports an operational issue and gets a ticket ID.
-- **Approver:** reviews `PENDING_APPROVAL` tickets and approves or rejects with a reason.
+- **Approver:** reviews `PENDING_APPROVAL` tickets from the pending queue, inspects the evidence snapshot, and approves or rejects with a reason and an asserted approver name (`X-Actor-Id`; traceability, not SSO).
 - **Interviewer / evaluator:** tests the system locally during a demo; may ignore any custom console and use Swagger/curl/SQL as standard methods.
 
 ## Product Purpose
@@ -30,7 +30,7 @@ Local Docker Compose stack (FastAPI, worker, Postgres 16 + pgvector, Redis 7, Pr
 
 ## Capabilities and Constraints
 
-Six HTTP endpoints: `GET /health`, `GET /metrics`, `POST /v1/tickets`, `GET /v1/tickets/{id}`, `POST /v1/tickets/{id}/approve`, `POST /v1/tickets/{id}/reject`. API keys are validated server-side (`X-API-Key`, submitter vs approver roles). The console is additive and read/write via the same API; it never embeds keys in served HTML and never bypasses auth or the FSM. Golden cases are synthetic fixtures. Read-only report data is rendered from the latest `evals/run_report_*.md`.
+Seven HTTP endpoints: `GET /health`, `GET /metrics`, `POST /v1/tickets`, `GET /v1/tickets?status=PENDING_APPROVAL&limit=50`, `GET /v1/tickets/{id}`, `POST /v1/tickets/{id}/approve`, `POST /v1/tickets/{id}/reject`. API keys are validated server-side (`X-API-Key`, submitter vs approver roles); approve/reject also require a trimmed non-empty `X-Actor-Id` (max 64 chars), recorded as `approver:<actor_id>` in the append-only audit trail — asserted traceability, not verified identity. MCP tools connect with the SELECT-only `mcp_ro` Postgres role via `MCP_DATABASE_URL`; the API/worker keep `DATABASE_URL`. The worker persists a bounded `triage_result.evidence` snapshot. The console is additive and read/write via the same API; it never embeds keys in served HTML and never bypasses auth or the FSM. Golden cases are synthetic fixtures. Read-only report data is rendered from the latest `evals/run_report_*.md`.
 
 ## Brand Commitments
 
@@ -38,7 +38,7 @@ The console must stay calm, narrow, and optional: no information bombing, no int
 
 ## Evidence on Hand
 
-`evals/golden_cases.json` (20 synthetic cases), `evals/run_report_*.md` (measured runs), `docs/sops/*.md` (20 chunks, 11 SOP files), `SPEC-sop-reingest.md`, `SPEC-demo-console.md`. No customer logos, testimonials, or production benchmarks exist and none may be invented.
+`evals/golden_cases.json` (20 synthetic cases), `evals/run_report_*.md` (measured runs; latest `run_report_9.md` has a schema gate failure retained honestly), `docs/sops/*.md` (20 chunks, 11 SOP files), `docs/PILOT.md` (pilot framing; no pilot results yet), `SPEC-demo-console.md`. No customer logos, testimonials, or production benchmarks exist and none may be invented.
 
 ## Product Principles
 
