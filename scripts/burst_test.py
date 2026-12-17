@@ -14,7 +14,7 @@ import math
 import httpx
 
 API_BASE = os.getenv("API_BASE", "http://localhost:8000")
-SUBMITTER_API_KEY = os.getenv("SUBMITTER_API_KEY", "sub-key-123")
+SUBMITTER_API_KEY = os.getenv("SUBMITTER_API_KEY", "")
 N_REQUESTS = 15
 MAX_ACCEPTABLE_MS = 100.0
 
@@ -29,6 +29,9 @@ def percentile_nearest_rank(data: list[float], p: float) -> float:
 
 
 def main():
+    if not SUBMITTER_API_KEY:
+        print("SUBMITTER_API_KEY is required", file=sys.stderr)
+        sys.exit(2)
     client = httpx.Client(timeout=10.0)
     latencies = []
     ticket_ids = []

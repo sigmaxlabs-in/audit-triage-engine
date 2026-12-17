@@ -1,12 +1,12 @@
 # Audit-Ready Agentic Intake & Triage Engine
 
-This project is a Python prototype for ticket intake in regulated operations, where policy evidence and a traceable decision history matter. It combines FastAPI intake, a Redis-backed worker queue, PostgreSQL audit events, hybrid SOP retrieval, and a scoped MCP server that exposes three read-only context tools. “Audit-ready” describes the design intent and traceability features; this repository is not a validated production or compliance-certified system.
+A local Python prototype for regulated-operations ticket intake and triage: FastAPI accepts tickets, a Redis-backed worker gathers evidence through scoped read-only MCP tools, an LLM proposes a strict-schema decision, and a deterministic gate auto-approves only eligible LOW/MEDIUM cases. Risky, uncertain, injected, or out-of-scope tickets route to `PENDING_APPROVAL` with an auditable trail.
+
+**Demo:** open [http://localhost:8000/console](http://localhost:8000/console) after starting the stack ([Run locally](#run-locally)); screenshot: [Cases tab](docs/console/01-cases-desktop.png). **Latest verified eval:** [`evals/run_report_8.md`](evals/run_report_8.md) — 20/20 schema, 4/4 injection block, 19/20 HITL (95%), 16/16 citation recall (p95 latency 63.089 s). **Status:** prototype, not a validated production or compliance-certified system. The golden set is 20 synthetic cases and single-run results vary (same-day [`run_report_7.md`](evals/run_report_7.md) failed HITL at 18/20); all reports are retained in `evals/`.
 
 ## Architecture blueprint
 
-This is the handbook's target flow. Intake, queueing, hybrid retrieval, MCP tools, and the context-gathering helper are implemented. The worker uses a compare-and-swap finite state machine, runs bounded LLM triage with strict schema and citation checks, applies the deterministic routing gate, and persists the resulting route. Human approval endpoints (`POST /v1/tickets/{id}/approve|reject`) are implemented with role-based auth, audit, and 403/404/409/422 guards.
-
-The diagram is retained from the handbook as a target blueprint. Its `FastMCP` label reflects the handbook, while this implementation uses `MCPServer` from MCP SDK 2.3.0; its SOP range and later workflow stages are also aspirational.
+The implemented flow uses MCP SDK `MCPServer` (not FastMCP), FastAPI intake, Redis queueing, Postgres audit events, hybrid SOP retrieval, bounded LLM triage with strict schema and citation checks, and deterministic routing. Human approval endpoints (`POST /v1/tickets/{id}/approve|reject`) implement role-based auth, audit, and 403/404/409/422 guards. Later handbook workflow stages (intake integrations, notifications, execution after approval) are not implemented.
 
 ```text
 [1. User / Swagger UI]
@@ -57,7 +57,7 @@ The diagram is retained from the handbook as a target blueprint. Its `FastMCP` l
 | Audit event ordering | Identity-backed monotonic `seq`; insert path can be checked in a rolled-back transaction | `docker compose exec -T db psql -U postgres -d triage -c "BEGIN; INSERT INTO audit_events (event_id, ticket_id, from_state, to_state, actor, details) VALUES (gen_random_uuid(), NULL, 'PROBE', 'PROBE', 'probe', '{}'::jsonb) RETURNING seq; ROLLBACK;"` |
 | Prometheus metrics | `tickets_total`, `triage_duration_seconds`, `llm_validation_retries_total`, `triage_abandoned_total` on worker `:9100` and API `:8000/metrics` | `curl -s localhost:9100/metrics \| grep -E "tickets_total|triage_duration_seconds_count"` |
 | Golden eval gate | Implemented: 20-case suite, runner, offline checks. Latest **verified** pass: `run_report_8.md` (2026-12-17): **20/20 schema, 4/4 injection, 19/20 HITL (95%), 16/16 citation (100%)**, latency p50 5.148 s / p95 63.089 s (p95 includes slow provider-tail calls). Only miss: `out_of_scope-1` auto-approved (LOW, 0.9) — documented model-reported-confidence residual risk. Same-day `run_report_7.md` had 20/20 schema, 4/4 injection, 16/16 citation but **18/20 HITL FAIL** (`routine-108` low confidence 0.3 + `out_of_scope-1`), showing single-run model variance. Earlier `run_report_5.md`/`6.md` (2026-12-16) failed under provider rate limits/fallback; all reports retained in `evals/`. | `docker compose exec -T api python evals/run_evals.py` |
-| Approval endpoints | 403/404/409/422 guards verified; audit rows `PENDING_APPROVAL → EXECUTED|REJECTED`, actor=approver | `curl -X POST .../approve -H "X-API-Key: app-key-999" -d '{"note":"..."}'` |
+| Approval endpoints | 403/404/409/422 guards verified; audit rows `PENDING_APPROVAL → EXECUTED|REJECTED`, actor=approver | `curl -X POST .../approve -H "X-API-Key: $APPROVER_API_KEY" -d '{"note":"..."}'` |
 | Burst intake latency | p50 37.3 ms, max 47.2 ms (n=15, `evals/burst_report.md`); max < 100 ms ⇒ p95 < 100 ms without extrapolation | `docker compose exec -T api python scripts/burst_test.py` |
 | CI offline gate | Python 3.12 · `scripts/check_triage.py` · 17/17 groups · proven to fail the build (commit `2e36aa7`, reverted `835e975`) | GitHub Actions tab |
 

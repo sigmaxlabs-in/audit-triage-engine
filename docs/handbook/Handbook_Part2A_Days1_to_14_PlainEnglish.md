@@ -138,7 +138,7 @@ curl -i -X POST http://localhost:8000/v1/tickets -H "Content-Type: application/j
 curl -i -X POST http://localhost:8000/v1/tickets -H "Content-Type: application/json" -H "X-API-Key: nope" -d '{"service_name":"billing","description":"Database connection pool exhausted"}'
 
 # Should return 201 Created and write "submitter" as the audit actor
-curl -i -X POST http://localhost:8000/v1/tickets -H "Content-Type: application/json" -H "X-API-Key: sub-key-123" -d '{"service_name":"billing","description":"Database connection pool exhausted"}'
+curl -i -X POST http://localhost:8000/v1/tickets -H "Content-Type: application/json" -H "X-API-Key: replace-with-local-submitter-key" -d '{"service_name":"billing","description":"Database connection pool exhausted"}'
 ```
 
 ---
@@ -161,7 +161,7 @@ curl -i -X POST http://localhost:8000/v1/tickets -H "Content-Type: application/j
 #### 3. Done Check (5 Min)
 Run the exact same `curl` command twice with `-H "Idempotency-Key: demo-key-001"`:
 ```bash
-curl -s -X POST http://localhost:8000/v1/tickets -H "Content-Type: application/json" -H "X-API-Key: sub-key-123" -H "Idempotency-Key: demo-key-001" -d '{"service_name":"cold-chain","description":"Freezer unit 4 temperature alert"}'
+curl -s -X POST http://localhost:8000/v1/tickets -H "Content-Type: application/json" -H "X-API-Key: replace-with-local-submitter-key" -H "Idempotency-Key: demo-key-001" -d '{"service_name":"cold-chain","description":"Freezer unit 4 temperature alert"}'
 ```
 * **Pass Criteria:** First call returns `201` (`"duplicate": false`); second call returns `200` (`"duplicate": true`) with the **exact same `ticket_id`**.
 

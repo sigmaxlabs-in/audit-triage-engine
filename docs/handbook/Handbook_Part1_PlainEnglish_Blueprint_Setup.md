@@ -76,7 +76,7 @@ The worker now gathers MCP context, runs bounded triage, persists the result, an
 In regulated companies (life sciences, healthcare, logistics, fintech), teams get dozens of daily operational issues and policy questions. Reviewing them by hand takes hours, while basic AI chatbots fail compliance checks because they **make up policy numbers**, **approve risky actions without asking**, and **leave no proof of what happened**.
 
 ### Who Uses This Product?
-1. **Submitter (`sub-key-123`):** Any team member or system reporting an issue. Gets an instant tracking ID without waiting for AI.
+1. **Submitter (`replace-with-local-submitter-key`):** Any team member or system reporting an issue. Gets an instant tracking ID without waiting for AI.
 2. **Approver:** A compliance or operations manager who reviews flagged tickets via `POST /v1/tickets/{id}/approve|reject` with `require_approver` role auth, optional `note` / required `reason`, and audit trail (`actor=approver`).
 3. **Product & Platform Owner (You):** Prometheus monitoring (`/metrics` on API, `:9100` on worker) and the 20-case evaluation suite (`evals/run_evals.py`) are implemented.
 
@@ -139,8 +139,8 @@ __pycache__/
 cat << 'EOF' > .env.example
 DATABASE_URL=postgresql://postgres:postgres@db:5432/triage
 REDIS_URL=redis://redis:6379/0
-SUBMITTER_API_KEY=sub-key-123
-APPROVER_API_KEY=app-key-999
+SUBMITTER_API_KEY=replace-with-local-submitter-key
+APPROVER_API_KEY=replace-with-local-approver-key
 GROQ_API_KEY=paste_your_groq_key_here
 OPENROUTER_API_KEY=paste_your_openrouter_key_here
 SIMULATE_PRIMARY_429=false

@@ -586,35 +586,37 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     $("keys-toggle").focus();
   }
 
-  function openKeys(message) {
+  function openKeys(message, focusId) {
     $("keys-panel").hidden = false;
     $("keys-toggle").setAttribute("aria-expanded", "true");
     if (message) {
       const warn = $("keys-warn");
       warn.textContent = message;
       warn.hidden = false;
-      setStatus(message, "error");
     } else {
       $("keys-warn").hidden = true;
     }
-    $("key-submitter").focus();
+    $(focusId || "key-submitter").focus();
   }
 
   function ensureKey(role, purpose) {
     if (role === "none") return "";
     if (role === "submitter") {
       if (state.keys.submitter) return state.keys.submitter;
-      openKeys("Enter a submitter key to continue: " + purpose);
+      openKeys("Enter a submitter key to continue: " + purpose, "key-submitter");
       return null;
     }
     if (role === "approver") {
       if (state.keys.approver) return state.keys.approver;
-      openKeys("Enter an approver key to continue: " + purpose);
+      openKeys("Enter an approver key to continue: " + purpose, "key-approver");
       return null;
     }
     const any = state.keys.submitter || state.keys.approver;
     if (any) return any;
-    openKeys("Enter a submitter or approver key to continue: " + purpose);
+    openKeys(
+      "Enter a submitter or approver key to continue: " + purpose,
+      state.keys.submitter ? "key-approver" : "key-submitter"
+    );
     return null;
   }
 
@@ -891,10 +893,7 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
       if (service.length < 2) { showFormError("Service name needs at least 2 characters."); $("ticket-service").focus(); return; }
       if (description.length < 10) { showFormError("Description needs at least 10 characters."); $("ticket-desc").focus(); return; }
       const key = ensureKey("submitter", "submitting a ticket.");
-      if (!key) {
-        showFormError("Add a submitter key in API keys first.");
-        return;
-      }
+      if (!key) return;
       state.running = true;
       $("ticket-submit").disabled = true;
       $("ticket-submit").textContent = "Running…";

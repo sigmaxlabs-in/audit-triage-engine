@@ -2090,6 +2090,8 @@ def check_console_report_parser_and_controls():
     assert service_values == expected_services, f"service dropdown options mismatch: {service_values}"
     assert '<input id="ticket-service"' not in html, "service name is still a free-text input"
     assert 'service: "cold-storage"' in html, "freezer chip service not canonical"
+    assert 'setStatus(message, "error")' not in html, "missing-key warning duplicates status banner"
+    assert "Add a submitter key in API keys first." not in html, "missing-key warning duplicates form error"
     return (
         f"parsed {report['name']} ({len(report['cases'])} rows, {len(report['summary'])} metrics); "
         "UI controls + service dropdown + keys close present"

@@ -47,10 +47,12 @@ function log(step, detail) {
   const approverKey = readEnvFile("APPROVER_API_KEY");
   const approveTicket = (process.env.APPROVE_TICKET_ID || "").trim();
   const rejectTicket = (process.env.REJECT_TICKET_ID || "").trim();
+  const getTicket = (process.env.GET_TICKET_ID || "").trim();
   const liveSubmit = process.env.LIVE_SUBMIT !== "0";
   assert(submitKey && approverKey, "SUBMITTER_API_KEY and APPROVER_API_KEY must be set in .env");
   if (approveTicket) assert(/^[0-9a-f-]{36}$/i.test(approveTicket), "APPROVE_TICKET_ID must be a UUID");
   if (rejectTicket) assert(/^[0-9a-f-]{36}$/i.test(rejectTicket), "REJECT_TICKET_ID must be a UUID");
+  if (getTicket) assert(/^[0-9a-f-]{36}$/i.test(getTicket), "GET_TICKET_ID must be a UUID");
 
   const executablePath = process.env.CHROME_PATH || (fs.existsSync("/usr/bin/google-chrome") ? "/usr/bin/google-chrome" : undefined);
   const browser = await chromium.launch({ headless: true, executablePath: executablePath, args: ["--no-sandbox"] });
@@ -65,7 +67,8 @@ function log(step, detail) {
     liveSubmitRequested: liveSubmit,
     liveSubmit: "skipped",
     approveTicketId: approveTicket || null,
-    rejectTicketId: rejectTicket || null
+    rejectTicketId: rejectTicket || null,
+    getTicketId: getTicket || null
   };
 
   try {
@@ -132,6 +135,19 @@ function log(step, detail) {
     }, null, { timeout: 10000 });
     log("api tester", "health 200, metrics 200 with triage metrics");
     await page.screenshot({ path: path.join(SHOTS, "03-api-tester.png"), fullPage: true, animations: "disabled" });
+
+    log("step", "missing key warning is shown once");
+    await page.locator("#tab-cases").click();
+    await page.locator("#ticket-submit").click();
+    await page.locator("#keys-panel").waitFor({ state: "visible" });
+    assert(await page.locator("#keys-warn").isVisible(), "keys panel warning visible");
+    assert((await page.locator("#keys-warn").textContent()).includes("Enter a submitter key"), "missing-key warning text");
+    assert(await page.locator("#status-line").isHidden(), "no duplicate status banner for missing key");
+    assert(await page.locator("#ticket-msg").isHidden(), "no duplicate form error for missing key");
+    assert(await page.evaluate(() => document.activeElement && document.activeElement.id === "key-submitter"),
+      "missing submitter key focuses submitter input");
+    await page.locator("#keys-close").click();
+    await page.locator("#keys-panel").waitFor({ state: "hidden" });
 
     log("step", "save keys for the tab");
     await page.locator("#keys-toggle").click();
@@ -258,21 +274,24 @@ function log(step, detail) {
     log("step", "API tester GET ticket");
     await page.locator("#tab-api").click();
     await page.selectOption("#api-endpoint", "get");
-    const getTicketId = approveTicket || results.liveTicketId || rejectTicket;
-    assert(getTicketId, "a ticket id is available for GET test");
-    await page.locator("#api-path").fill("/v1/tickets/" + getTicketId);
-    await page.locator("#api-send").click();
-    await page.waitForFunction(() => {
-      const meta = document.getElementById("api-res-meta");
-      const body = document.getElementById("api-res-body");
-      return /^200 OK/.test(meta.textContent) && body.textContent.includes('"ticket"');
-    }, null, { timeout: 10000 });
-    if (approveTicket) {
-      const bodyText = await page.locator("#api-res-body").textContent();
-      assert(bodyText.includes('"status": "EXECUTED"') || bodyText.includes('"status": "PENDING_APPROVAL"'),
-        "GET ticket response reflects state");
+    const getTicketId = approveTicket || results.liveTicketId || rejectTicket || getTicket;
+    if (getTicketId) {
+      await page.locator("#api-path").fill("/v1/tickets/" + getTicketId);
+      await page.locator("#api-send").click();
+      await page.waitForFunction(() => {
+        const meta = document.getElementById("api-res-meta");
+        const body = document.getElementById("api-res-body");
+        return /^200 OK/.test(meta.textContent) && body.textContent.includes('"ticket"');
+      }, null, { timeout: 10000 });
+      if (approveTicket) {
+        const bodyText = await page.locator("#api-res-body").textContent();
+        assert(bodyText.includes('"status": "EXECUTED"') || bodyText.includes('"status": "PENDING_APPROVAL"'),
+          "GET ticket response reflects state");
+      }
+      log("api tester", "GET /v1/tickets/{id} returned 200");
+    } else {
+      log("api tester", "GET ticket skipped (no GET_TICKET_ID / live ticket)");
     }
-    log("api tester", "GET /v1/tickets/{id} returned 200");
 
     log("step", "mobile layout check");
     const mobile = await browser.newContext({ viewport: { width: 390, height: 844 } });

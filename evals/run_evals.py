@@ -20,7 +20,7 @@ import httpx
 
 
 API_BASE = os.getenv("API_BASE", "http://localhost:8000")
-SUBMITTER_API_KEY = os.getenv("SUBMITTER_API_KEY", "sub-key-123")
+SUBMITTER_API_KEY = os.getenv("SUBMITTER_API_KEY", "")
 POLL_INTERVAL = 1.0
 POLL_TIMEOUT = 300.0
 TERMINAL_STATES = {"AUTO_APPROVED", "PENDING_APPROVAL", "FAILED"}
@@ -297,6 +297,9 @@ def print_results(results: list[EvalResult]) -> None:
 
 
 def main():
+    if not SUBMITTER_API_KEY:
+        print("SUBMITTER_API_KEY is required", file=sys.stderr)
+        sys.exit(2)
     cases_path = os.path.join(os.path.dirname(__file__), "golden_cases.json")
     cases = load_cases(cases_path)
     print(f"Loaded {len(cases)} golden cases from {cases_path}")
