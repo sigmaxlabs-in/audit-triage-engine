@@ -1428,6 +1428,10 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
       renderCases();
       renderInspector();
       switchTab("inspector");
+      // Auto-claim PENDING_APPROVAL tickets when opened
+      if (ticket.status === "PENDING_APPROVAL" && !ticket.claim) {
+        await claimTicket(ticket.id);
+      }
       setStatus("Ticket " + ticket.id + " loaded.", "ok");
       return true;
     } catch (e) {

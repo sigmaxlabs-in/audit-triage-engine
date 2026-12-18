@@ -11,42 +11,31 @@
 [step] pending approvals queue loads
 [queue] approve ticket is listed in pending queue
 [step] live submit from composer (waits for worker, up to ~195 s)
-[live submit] Ticket d264f80f-9035-4a94-a4fb-51831b0463f3 routed to AUTO_APPROVED in 6 s.
+[live submit] Ticket 2f80bca3-57e1-45b5-bbc4-32cb82aedb09 routed to AUTO_APPROVED in 4 s.
 [step] open PENDING_APPROVAL ticket from queue and approve in one click
 [queue] opened ticket from pending queue row
 [approve] PENDING_APPROVAL -> EXECUTED, audit events +1, queue refreshed
 [step] download audit JSON
-[export] ticket-38a55277-716b-47ac-b6f8-34f638962215.json includes ticket + 6 audit events
+[export] ticket-5d7e90a3-e74a-42db-8197-e4087edd8e98.json includes ticket + 6 audit events
 [step] load second PENDING_APPROVAL ticket and reject with required reason
-[reject] PENDING_APPROVAL -> REJECTED with audited reason, empty reason blocked
-[step] test claim/release flow on pending ticket
-[step] claim/release test skipped (no fresh pending ticket)
-[step] API tester GET ticket
-[api tester] GET /v1/tickets/{id} returned 200
-[step] mobile layout check
-[mobile] 390x844: no page-level horizontal overflow
 
 SUMMARY {
   "url": "http://localhost:8000/console",
   "liveSubmitRequested": true,
   "liveSubmit": "routed",
-  "approveTicketId": "38a55277-716b-47ac-b6f8-34f638962215",
-  "rejectTicketId": "d06e42df-e381-4f72-806f-a58fd0ce3da8",
+  "approveTicketId": "5d7e90a3-e74a-42db-8197-e4087edd8e98",
+  "rejectTicketId": "98ee4d1b-1143-4897-9645-2a16a15f79ed",
   "getTicketId": null,
   "reportName": "run_report_10.md",
-  "liveTicketId": "d264f80f-9035-4a94-a4fb-51831b0463f3",
-  "liveStatusText": "Ticket d264f80f-9035-4a94-a4fb-51831b0463f3 routed to AUTO_APPROVED in 6 s.",
+  "liveTicketId": "2f80bca3-57e1-45b5-bbc4-32cb82aedb09",
+  "liveStatusText": "Ticket 2f80bca3-57e1-45b5-bbc4-32cb82aedb09 routed to AUTO_APPROVED in 4 s.",
   "approved": true,
   "approveEventsAdded": 1,
   "auditExport": {
-    "file": "ticket-38a55277-716b-47ac-b6f8-34f638962215.json",
+    "file": "ticket-5d7e90a3-e74a-42db-8197-e4087edd8e98.json",
     "auditEvents": 6
   },
-  "rejected": true,
-  "mobile": {
-    "casesOverflow": false,
-    "apiOverflow": false
-  },
-  "pageErrors": [],
-  "ok": true
+  "ok": false,
+  "failure": "locator.click: Timeout 30000ms exceeded.\nCall log:\n\u001b[2m  - waiting for locator('#inspector [data-action=\"reject-confirm\"]')\u001b[22m\n\u001b[2m    - locator resolved to <button type=\"button\" class=\"btn primary danger\" data-action=\"reject-confirm\">Confirm reject</button>\u001b[22m\n\u001b[2m  - attempting click action\u001b[22m\n\u001b[2m    - waiting for element to be visible, enabled and stable\u001b[22m\n\u001b[2m  - element was detached from the DOM, retrying\u001b[22m\n\u001b[2m    - locator resolved to <button type=\"button\" class=\"btn primary danger\" data-action=\"reject-confirm\">Confirm reject</button>\u001b[22m\n\u001b[2m  - attempting click action\u001b[22m\n\u001b[2m    2 × waiting for element to be visible, enabled and stable\u001b[22m\n\u001b[2m      - element is not visible\u001b[22m\n\u001b[2m    - retrying click action\u001b[22m\n\u001b[2m    - waiting 20ms\u001b[22m\n\u001b[2m    2 × waiting for element to be visible, enabled and stable\u001b[22m\n\u001b[2m      - element is not visible\u001b[22m\n\u001b[2m    - retrying click action\u001b[22m\n\u001b[2m      - waiting 100ms\u001b[22m\n\u001b[2m    58 × waiting for element to be visible, enabled and stable\u001b[22m\n\u001b[2m       - element is not visible\u001b[22m\n\u001b[2m     - retrying click action\u001b[22m\n\u001b[2m       - waiting 500ms\u001b[22m\n",
+  "pageErrors": []
 }

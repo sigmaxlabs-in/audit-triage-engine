@@ -6,6 +6,8 @@ permissions:
 on:
   push:
   pull_request:
+  schedule:
+    - cron: '0 2 * * *'  # Nightly at 2 AM UTC
 
 jobs:
   offline-checks:
@@ -27,3 +29,121 @@ jobs:
 
       - name: Run offline checks
         run: python scripts/check_triage.py
+
+  mock-eval:
+    runs-on: ubuntu-latest
+    needs: offline-checks
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Start stack
+        run: docker compose up -d
+
+      - name: Wait for health
+        run: |
+          for i in {1..30}; do
+            if curl -sf http://localhost:8000/health | grep -q '"status":"ok"'; then
+              echo "API healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "API failed to start"
+          exit 1
+
+      - name: Run mock evaluation
+        run: python scripts/measure_triage.py --mock
+
+      - name: Shutdown
+        run: docker compose down
+
+  playwright-e2e:
+    runs-on: ubuntu-latest
+    needs: offline-checks
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Install Playwright
+        run: |
+          npm install -g playwright@latest
+          npx playwright install chromium
+
+      - name: Start stack
+        run: docker compose up -d
+
+      - name: Wait for health
+        run: |
+          for i in {1..30}; do
+            if curl -sf http://localhost:8000/health | grep -q '"status":"ok"'; then
+              echo "API healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "API failed to start"
+          exit 1
+
+      - name: Run Playwright E2E (mock mode)
+        env:
+          LIVE_SUBMIT: "1"
+          CONSOLE_URL: "http://localhost:8000/console"
+        run: node scripts/test_console.cjs
+
+      - name: Shutdown
+        run: docker compose down
+
+  sop-reingest:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && contains(github.event.head_commit.modified, 'docs/sops/') || contains(github.event.head_commit.added, 'docs/sops/')
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Start DB
+        run: docker compose up -d db
+
+      - name: Wait for DB
+        run: |
+          for i in {1..30}; do
+            if docker compose exec -T db pg_isready -U postgres -d triage; then
+              echo "DB ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "DB failed to start"
+          exit 1
+
+      - name: Re-ingest SOPs
+        run: docker compose exec -T api python scripts/reingest_sops.py

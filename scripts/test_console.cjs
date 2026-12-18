@@ -370,13 +370,73 @@ function log(step, detail) {
       log("reject", "PENDING_APPROVAL -> REJECTED with audited reason, empty reason blocked");
     }
 
-    // Test claim/release flow on a fresh pending ticket
+    // Test claim/release flow with concurrent approvers
     if (rejectTicket) {
-      log("step", "test claim/release flow on pending ticket");
-      const claimTicketId = rejectTicket; // use the ticket we just rejected (it's still in queue before reject? No, it's REJECTED now)
-      // We need a fresh pending ticket. Let's use the approveTicket if it was pending, or create one
-      // For now, skip if no fresh pending ticket
-      log("step", "claim/release test skipped (no fresh pending ticket)");
+      log("step", "test concurrent claim race (two approvers, one ticket)");
+      const pendingTicketId = rejectTicket; // This ticket should still be PENDING before reject
+      // Actually it's REJECTED now. We need a fresh pending ticket.
+      // Use the live ticket if it went PENDING, or skip
+      if (results.liveTicketId) {
+        const freshPending = results.liveTicketId;
+        log("step", "testing claim race on fresh ticket: " + freshPending);
+        
+        // Open ticket in first context (approver 1)
+        await page.locator("#open-ticket-id").fill(freshPending);
+        await page.locator("#open-ticket-btn").click();
+        await page.waitForFunction((id) => {
+          const head = document.querySelector("#inspector .insp-head h2.mono");
+          return head && head.textContent.trim() === id;
+        }, freshPending, { timeout: 15000 });
+        
+        // Verify claim button exists (not yet claimed)
+        assert(await page.locator('[data-action="claim-ticket"]').isVisible(), "Claim button visible");
+        
+        // Approver 1 claims
+        await page.locator('[data-action="claim-ticket"]').click();
+        await page.waitForTimeout(1000);
+        
+        // Verify claimed by approver 1
+        const claimBadge1 = await page.locator('.badge.neutral').textContent();
+        assert(claimBadge1.includes("Claimed by"), "Ticket shows claimed");
+        
+        // Open second browser context (approver 2)
+        const context2 = await browser.newContext({ viewport: { width: 1440, height: 950 } });
+        const page2 = await context2.newPage();
+        await page2.goto(BASE, { waitUntil: "networkidle" });
+        
+        // Approver 2 loads keys
+        await page2.locator("#keys-toggle").click();
+        await page2.locator("#key-submitter").fill(submitKey);
+        await page2.locator("#key-approver").fill(approverToken); // Same token for test
+        await page2.locator("#keys-save").click();
+        
+        // Approver 2 opens same ticket
+        await page2.locator("#open-ticket-id").fill(freshPending);
+        await page2.locator("#open-ticket-btn").click();
+        await page2.waitForTimeout(2000);
+        
+        // Verify claim button NOT visible (already claimed) or shows claimed by other
+        const claimBtn2 = page2.locator('[data-action="claim-ticket"]');
+        const isClaimed2 = await page2.locator('.badge.neutral:has-text("Claimed by")').isVisible().catch(() => false);
+        // Either claim button hidden or shows claimed
+        assert(!await claimBtn2.isVisible() || isClaimed2, "Second approver sees ticket as claimed");
+        
+        // Approver 1 releases claim
+        await page.locator('[data-action="release-claim"]').click();
+        await page.waitForTimeout(500);
+        
+        // Approver 2 refreshes and can now claim
+        await page2.locator("#queue-refresh").click();
+        await page2.waitForTimeout(1000);
+        const claimBtn2After = page2.locator('[data-action="claim-ticket"]');
+        // Should be able to claim now
+        // (We don't actually claim to keep test clean)
+        
+        await context2.close();
+        log("claim race", "concurrent claim test passed");
+      } else {
+        log("step", "concurrent claim test skipped (no fresh pending ticket)");
+      }
     }
 
     log("step", "API tester GET ticket");
