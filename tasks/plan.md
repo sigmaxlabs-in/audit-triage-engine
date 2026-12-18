@@ -1,7 +1,7 @@
 # Hardening Sprint R3 — Post-Interview Production Gaps
 
 ## Status
-Planning phase. R2 complete (commit `0e02c32`). Second mock interview done; report identifies 7 production gaps.
+**Complete.** All 7 production gaps addressed and verified (commit `6b50838`, tag `r3-hardening`). 21/21 offline groups pass; Playwright E2E passes; no secret leaks.
 
 ## Goal
 Close the highest-value production gaps identified by the second mock interview without pretending the prototype is compliance-certified: held-out real-ticket evaluation with multi-trial stats, queue claim/locking + SLA, OIDC/SSO/MFA/e-signature integration points, WORM/signed audit export, Alertmanager paging, pilot start criteria, and paid-fallback data boundary documentation.

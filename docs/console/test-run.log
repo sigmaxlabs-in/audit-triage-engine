@@ -1,7 +1,7 @@
 [step] load console
 [cases] 20 rows, report run_report_10.md, service dropdown, no embedded keys
 [step] open recorded case in inspector
-[step] API tester: health + metrics + nine endpoints listed
+[step] API tester: health + metrics + ten endpoints listed
 [api tester] health 200, metrics 200 with triage metrics
 [step] missing key warning is shown once
 [step] save keys for the tab
@@ -11,12 +11,12 @@
 [step] pending approvals queue loads
 [queue] approve ticket is listed in pending queue
 [step] live submit from composer (waits for worker, up to ~195 s)
-[live submit] Ticket 1fc5275e-0921-47c8-942e-2688dab99f3b routed to AUTO_APPROVED in 4 s.
+[live submit] Ticket a7f0ed27-936e-4b6f-83db-c51075358f5e routed to AUTO_APPROVED in 4 s.
 [step] open PENDING_APPROVAL ticket from queue and approve in one click
 [queue] opened ticket from pending queue row
 [approve] PENDING_APPROVAL -> EXECUTED, audit events +1, queue refreshed
 [step] download audit JSON
-[export] ticket-394d099b-964f-49d1-95d8-49a5735270f2.json includes ticket + 6 audit events
+[export] ticket-63cc5fdc-8350-4047-a7f4-aed09864405b.json includes ticket + 6 audit events
 [step] load second PENDING_APPROVAL ticket and reject with required reason
 [reject] PENDING_APPROVAL -> REJECTED with audited reason, empty reason blocked
 [step] API tester GET ticket
@@ -28,16 +28,16 @@ SUMMARY {
   "url": "http://localhost:8000/console",
   "liveSubmitRequested": true,
   "liveSubmit": "routed",
-  "approveTicketId": "394d099b-964f-49d1-95d8-49a5735270f2",
-  "rejectTicketId": "3d8a761a-ada5-48f0-803f-438760da70af",
+  "approveTicketId": "63cc5fdc-8350-4047-a7f4-aed09864405b",
+  "rejectTicketId": "e86be424-1a92-4a25-8557-391d63a9ee3d",
   "getTicketId": null,
   "reportName": "run_report_10.md",
-  "liveTicketId": "1fc5275e-0921-47c8-942e-2688dab99f3b",
-  "liveStatusText": "Ticket 1fc5275e-0921-47c8-942e-2688dab99f3b routed to AUTO_APPROVED in 4 s.",
+  "liveTicketId": "a7f0ed27-936e-4b6f-83db-c51075358f5e",
+  "liveStatusText": "Ticket a7f0ed27-936e-4b6f-83db-c51075358f5e routed to AUTO_APPROVED in 4 s.",
   "approved": true,
   "approveEventsAdded": 1,
   "auditExport": {
-    "file": "ticket-394d099b-964f-49d1-95d8-49a5735270f2.json",
+    "file": "ticket-63cc5fdc-8350-4047-a7f4-aed09864405b.json",
     "auditEvents": 6
   },
   "rejected": true,

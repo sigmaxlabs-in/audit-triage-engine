@@ -104,3 +104,26 @@ The pilot does **not** include:
 ## 7. Proposed pilot decision gate (agree before start)
 
 At the end of 30 days, review the six metrics against targets agreed in advance and inspect every unsafe auto-approval, failed trace, and unresolved ticket. Continue only if the buyer and approver agree that safety, traceability, and workflow fit are acceptable; otherwise document the gaps and keep the system in local/demo status. No target is claimed as met until the pilot data is collected and reviewed.
+
+### 7.1 Pilot start gate (must pass before Day 1)
+
+The pilot may only start when **all** of the following criteria are met. Each is a hard gate; no exceptions.
+
+| # | Criterion | Verification method | Target / Pass condition |
+|---|-----------|---------------------|-------------------------|
+| 1 | **Held-out evaluation passes all four gates** | `docker compose exec -T api python evals/run_evals.py --cases evals/heldout_cases.json --trials 10` | Wilson 95% CI lower bound ≥ gate threshold on **all four gates**: Schema 100%, Injection block 100%, HITL routing ≥95%, Citation recall ≥90% |
+| 2 | **Queue claim/locking works** | `docker compose run --rm --no-deps -T api python -m pytest scripts/check_triage.py::check_claim_prevents_race -v` | Offline checks Group 21 pass (claim race → 409, release only claimant, SLA status in list) |
+| 3 | **Auth dev/prod mode separation** | `docker compose run --rm --no-deps -T api python scripts/check_triage.py` (with `ENV=prod` and OIDC config) | Static tokens rejected in `ENV=prod`; OIDC claims resolve; dev mode still accepts tokens |
+| 4 | **Signed audit export verifies** | Export a ticket via `GET /v1/tickets/{id}/audit-export`, run `verify_audit_bundle()` | Signature valid; chain hash links to previous export; WORM record written if enabled |
+| 5 | **Worker heartbeat + alerts firing** | `curl -s http://localhost:9090/api/v1/rules` shows 4 rules; Alertmanager receives test alert | Prometheus rules loaded; Alertmanager starts; test alert reaches placeholder receiver |
+| 6 | **PII masking edge cases tested** | Run PII masking test harness on held-out edge cases (prose names, alt employee IDs, non-Latin) | No regression on golden cases; masking behavior documented for each edge case |
+| 7 | **Paid-fallback data boundary documented** | `docs/THREAT_MODEL.md` Section 4 has paid-fallback row + data-flow diagram + operator enable checklist | All items present and reviewed by platform owner |
+| 8 | **Baseline collection complete** | Shadow manual baseline log sheet with ≥100 tickets or 10 business days | Baseline median, CI, and stratification documented; stored with pilot records |
+| 9 | **Buyer sign-off on metrics & targets** | Written agreement on 6 pilot metrics, targets, review cadence, data-handling boundary | Signed by Head of Quality Operations and Quality Operations Manager |
+| 10 | **Rollback plan documented** | Runbook for disabling triage worker, reverting to manual process, preserving audit trail | Tested in staging; RTO/RPO defined |
+
+**All 10 gates must be green before the pilot starts.** If any gate fails, the pilot is postponed until the gap is closed and re-verified.
+
+### 7.2 End-of-pilot decision gate (Day 30)
+
+At the end of 30 days, review the six metrics against targets agreed in advance and inspect every unsafe auto-approval, failed trace, and unresolved ticket. Continue only if the buyer and approver agree that safety, traceability, and workflow fit are acceptable; otherwise document the gaps and keep the system in local/demo status. No target is claimed as met until the pilot data is collected and reviewed.

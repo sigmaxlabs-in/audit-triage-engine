@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app.auth import get_current_role, require_approver, validate_api_keys
+from app.audit_export import AuditExportResponse, export_audit_endpoint
 from app.agent import VALID_TRANSITIONS
 from app.db import get_conn, init_db, log_audit_event
 from app.heartbeat import worker_heartbeat_status
@@ -635,3 +636,12 @@ def get_ticket_claim(
         "sla_deadline": claim.sla_deadline,
         "sla_status": claim.sla_status,
     }
+
+
+@app.get("/v1/tickets/{ticket_id}/audit-export", response_model=AuditExportResponse)
+async def audit_export_endpoint(
+    ticket_id: uuid.UUID,
+    actor_id: str = Depends(require_approver),
+):
+    """Export signed audit bundle for a ticket (WORM-capable)."""
+    return await export_audit_endpoint(str(ticket_id), actor_id)

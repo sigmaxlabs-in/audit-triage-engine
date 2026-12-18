@@ -127,13 +127,14 @@ function log(step, detail) {
     assert(recordedText.includes("Run this case live"), "live-run button on recorded case");
     await page.screenshot({ path: path.join(SHOTS, "02-inspector-recorded.png"), fullPage: true, animations: "disabled" });
 
-    log("step", "API tester: health + metrics + nine endpoints listed");
+    log("step", "API tester: health + metrics + ten endpoints listed");
     await page.locator("#tab-api").click();
     const endpointTexts = await page.locator("#api-endpoint option").allTextContents();
-    assert(endpointTexts.length === 9, "nine endpoints listed (health, metrics, submit, list, get, approve, reject, claim, release)");
+    assert(endpointTexts.length === 10, "ten endpoints listed (health, metrics, submit, list, get, approve, reject, claim, release, audit-export)");
     for (const needle of ["GET /health", "GET /metrics", "POST /v1/tickets", "GET /v1/tickets?status=PENDING_APPROVAL&limit=50",
       "GET /v1/tickets/{ticket_id}", "POST /v1/tickets/{ticket_id}/approve", "POST /v1/tickets/{ticket_id}/reject",
-      "POST /v1/tickets/{ticket_id}/claim", "POST /v1/tickets/{ticket_id}/release"]) {
+      "POST /v1/tickets/{ticket_id}/claim", "POST /v1/tickets/{ticket_id}/release",
+      "GET /v1/tickets/{ticket_id}/audit-export"]) {
       assert(endpointTexts.some((t) => t.includes(needle)), "endpoint listed: " + needle);
     }
     await page.selectOption("#api-endpoint", "health");

@@ -2679,6 +2679,7 @@ def check_console_lists_all_api_endpoints():
         "/v1/tickets/{ticket_id}/reject",
         "/v1/tickets/{ticket_id}/claim",
         "/v1/tickets/{ticket_id}/release",
+        "/v1/tickets/{ticket_id}/audit-export",
     }
     assert api_paths == expected, f"Unexpected API surface: {sorted(api_paths)}"
     ticket_methods = {

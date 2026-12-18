@@ -66,8 +66,58 @@ Key assumptions and deployment boundaries:
 - **Approval contract:** `app/main.py` requires JSON body with `reviewed_evidence: true`; optional `note` and `reviewed_citations`; audit details store `actor_id` and `review_attestation`. Rejection requires non-empty `reason`.
 - **Audit:** `audit_events` append-only trigger in `app/db.py`; `log_audit_event` inserts inside caller transaction; no update/delete endpoints.
 - **Worker liveness:** `workers/triage_worker.py` publishes heartbeat and gauges; `app/heartbeat.py` evaluates freshness; `app/main.py` `/health` returns `status`, `worker`, and `worker_heartbeat_age_seconds`; `prometheus_alerts.yml` holds four alert rules.
-- **Paid fallback:** `app/agent.py` tries Groq, then free OpenRouter, then optional paid OpenAI-compatible provider only when `PAID_LLM_API_URL`, `PAID_LLM_API_KEY`, and `PAID_LLM_MODEL` are all configured. It is off by default.
+- **Paid fallback:** `app/agent.py` tries Groq, then free OpenRouter, then optional paid OpenAI-compatible provider only when `PAID_LLM_API_URL`, `PAID_LLM_API_KEY`, and `PAID_LLM_MODEL` are all configured. It is off by default. See Section 4.15 for paid-fallback data flow and operator enable checklist.
 - **Eval honesty:** `evals/run_evals.py` supports `--trials` and Wilson intervals; historical `evals/run_report_*.md` files are preserved and never overwritten.
+- **Queue claim/locking:** `app/queue.py` provides claim/release endpoints with SLA tracking; prevents concurrent approval race via 409; claim TTL auto-releases idle claims.
+- **Audit export:** `app/audit_export.py` provides signed audit bundles with HMAC-SHA256, hash-chain integrity, and optional WORM append-only JSONL storage.
+- **OIDC/MFA integration points:** `app/auth_oidc.py` provides stubs for OIDC token validation, MFA enforcement, and e-signature verification; gated by `ENV=prod`.
+
+## 4.15 Paid-fallback threat detail (T15)
+
+| Aspect | Detail |
+|---|---|
+| **Trigger condition** | Groq primary fails (429/quota/timeout/5xx/auth) → free OpenRouter fails (same) → paid fallback attempted **only if** all three `PAID_LLM_*` env vars are set |
+| **Data leaving perimeter** | Masked ticket description, masked SOP snippets (top 3), duplicate count, SLA count, `pii_masked` counts, `sop_version`, `in_scope` flag. **Never** raw prompts, other tickets' descriptions, unmasked PII, or internal context. |
+| **Transport** | HTTPS/TLS to configured `PAID_LLM_API_URL` (OpenAI-compatible chat completions). Timeout: `PAID_LLM_TIMEOUT_SECONDS` (default 20 s). |
+| **Provider boundary** | External OpenAI-compatible API. Data retention, logging, and sub-processor terms per provider's DPA. Not certified by this repo. |
+| **Masking assurance** | Same `app/pii.py` masker as primary/fallback. Coverage: email-like, `EMP-\\d{4,6}`, person names on explicit keys/honorifics/labels. **Edge cases**: prose names (Dr. Sarah Johnson), alt IDs (EMPLOYEE-123), non-Latin scripts, unknown key formats → **not masked**, sent as-is. |
+| **Operator enable checklist** | 1. Review provider DPA & data processing agreement. 2. Confirm masking test harness passes on held-out edge cases (see `evals/heldout_cases.json` edge cases). 3. Log data flow in audit trail (provider name, timestamp, ticket ID). 4. Set `PAID_LLM_TIMEOUT_SECONDS` ≤ 30 s. 5. Monitor `llm_provider_failovers_total` for paid fallback invocations. |
+| **Residual risk** | Masking is precision-first, not exhaustive. Paid provider may have different retention than free tiers. No contractual guarantee of data deletion. Operator must assess provider risk before enabling. |
+
+### Mermaid data-flow diagram (paid fallback)
+
+```mermaid
+flowchart LR
+    A[Worker: process_ticket] --> B{call_llm}
+    B -->|1. Primary| C[Groq API]
+    C -->|fail| D[Free OpenRouter]
+    D -->|fail| E{PAID_LLM_* configured?}
+    E -->|no| F[Return error → PENDING_APPROVAL]
+    E -->|yes| G[Paid OpenAI-compatible API]
+    G --> H[Return decision]
+    H --> I[decide_next_state]
+    I -->|auto| J[AUTO_APPROVED]
+    I -->|human| K[PENDING_APPROVAL]
+    style G fill:#fff3cd,stroke:#ffc107
+    style F fill:#f8d7da,stroke:#dc3545
+```
+
+## 4.16 PII masking verification table (T8 detail)
+
+| Edge case | Input example | Masked? | Notes |
+|---|---|---|---|
+| Email | `user@example.com` | ✅ | Standard regex |
+| Employee ID (standard) | `EMP-12345` | ✅ | `EMP-\\d{4,6}` |
+| Employee ID (alt format) | `EMPLOYEE-12345` | ❌ | Not in pattern list |
+| Person name (honorific) | `Dr. Sarah Johnson` | ✅ | `Dr.` trigger |
+| Person name (prose) | `Sarah Johnson reviewed the batch` | ❌ | No explicit signal |
+| Person name (label) | `Reviewed by: Sarah Johnson` | ✅ | `Reviewed by:` key |
+| Non-Latin name | `田中太郎` | ❌ | Latin-only patterns |
+| Phone number | `+1-555-123-4567` | ❌ | Not in scope |
+| SSN | `123-45-6789` | ❌ | Not in scope |
+| Credit card | `4111 1111 1111 1111` | ❌ | Not in scope |
+
+**Future hardening**: Add structured identifier field to ticket schema (never serialized to prompt), so exposure is limited to free text only.
 
 ## 6. Explicit gaps / not implemented
 

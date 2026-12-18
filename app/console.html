@@ -552,6 +552,11 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
       id: "release", method: "POST", path: "/v1/tickets/{ticket_id}/release", label: "Release claim on ticket", keyRole: "approver",
       hint: "Uses a per-user approver token. Releases your claim on a ticket so others can claim it.",
       body: null, idem: false, ticketPath: true
+    },
+    {
+      id: "audit-export", method: "GET", path: "/v1/tickets/{ticket_id}/audit-export", label: "Export signed audit bundle", keyRole: "approver",
+      hint: "Uses a per-user approver token. Returns signed audit bundle (HMAC-SHA256, hash-chain) with ticket + audit events for compliance review.",
+      body: null, idem: false, ticketPath: true
     }
   ];
 
