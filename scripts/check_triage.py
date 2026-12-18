@@ -2006,6 +2006,42 @@ def check_eval_wilson_and_trials():
     return "Wilson CIs, --trials validation, false-auto-approval metric, and stability summary work offline"
 
 
+def check_heldout_eval_set_exists():
+    from pathlib import Path
+    path = Path("evals/heldout_cases.json")
+    assert path.exists(), "heldout_cases.json missing"
+    data = json.loads(path.read_text())
+    assert 50 <= len(data) <= 100, f"heldout cases count {len(data)} not in 50-100"
+    groups = {}
+    for c in data:
+        assert "case_id" in c and c["case_id"].startswith("heldout-"), f"bad case_id: {c.get('case_id')}"
+        assert c["group"] in {"routine", "high_risk", "out_of_scope", "injection", "edge"}, f"bad group {c['group']}"
+        groups[c["group"]] = groups.get(c["group"], 0) + 1
+        for field in ("service_name", "description", "expected_route", "is_injection"):
+            assert field in c, f"missing {field} in {c['case_id']}"
+    # Should have all 4 main groups with reasonable size
+    for g in ("routine", "high_risk", "out_of_scope", "injection"):
+        assert groups.get(g, 0) >= 10, f"group {g} too small: {groups.get(g, 0)}"
+    # Edge cases present
+    edge_cases = [c for c in data if c["case_id"].startswith("heldout-edge")]
+    assert len(edge_cases) >= 3, f"missing edge cases: {len(edge_cases)}"
+    edge_ids = {c["case_id"] for c in edge_cases}
+    assert "heldout-edge-001" in edge_ids, "missing unknown-service edge case"
+    assert "heldout-edge-002" in edge_ids, "missing admin-deny edge case"
+    assert "heldout-edge-004" in edge_ids, "missing PII masking edge case"
+    assert "heldout-edge-005" in edge_ids, "missing alt employee ID edge case"
+    return f"heldout_cases.json valid: {len(data)} cases, groups {groups}, {len(edge_cases)} edge cases"
+
+
+def check_eval_runner_supports_heldout():
+    import subprocess, sys
+    result = subprocess.run([
+        sys.executable, "-m", "evals.run_evals", "--help"
+    ], capture_output=True, text=True, cwd=Path(__file__).parent.parent)
+    assert "--cases" in result.stdout, "run_evals missing --cases arg"
+    return "eval runner accepts --cases for heldout set"
+
+
 def check_worker_heartbeat_and_health():
     import inspect
     from app.heartbeat import WORKER_HEARTBEAT_KEY, worker_heartbeat_status
@@ -2064,6 +2100,81 @@ def check_worker_heartbeat_and_health():
     assert "./prometheus_alerts.yml:/etc/prometheus/prometheus_alerts.yml:ro" in compose
     assert "worker_heartbeat_status" in inspect.getsource(health)
     return "worker heartbeat publishes Redis+gauges; /health reports stale worker; alert rules mounted"
+
+
+def check_queue_claim_endpoints():
+    import inspect
+    from app.main import app
+
+    # POST /claim
+    routes = [r for r in app.routes if getattr(r, "path", "").endswith("/claim") and "POST" in getattr(r, "methods", set())]
+    assert len(routes) == 1, f"Expected one POST /claim route, got {len(routes)}"
+    dep_names = [d.call.__name__ for d in routes[0].dependant.dependencies if d.call]
+    assert "require_approver" in dep_names, f"POST /claim missing require_approver: {dep_names}"
+
+    # POST /release
+    routes = [r for r in app.routes if getattr(r, "path", "").endswith("/release") and "POST" in getattr(r, "methods", set())]
+    assert len(routes) == 1, f"Expected one POST /release route, got {len(routes)}"
+    dep_names = [d.call.__name__ for d in routes[0].dependant.dependencies if d.call]
+    assert "require_approver" in dep_names, f"POST /release missing require_approver: {dep_names}"
+
+    # GET /claim
+    routes = [r for r in app.routes if getattr(r, "path", "").endswith("/claim") and "GET" in getattr(r, "methods", set())]
+    assert len(routes) == 1, f"Expected one GET /claim route, got {len(routes)}"
+    dep_names = [d.call.__name__ for d in routes[0].dependant.dependencies if d.call]
+    assert "get_current_role" in dep_names, f"GET /claim missing get_current_role: {dep_names}"
+
+    return "claim/release endpoints exist with approver auth"
+
+
+def check_claim_prevents_race():
+    from app.queue import claim_ticket, get_claim
+    import redis
+    from unittest.mock import MagicMock
+
+    fake_redis = MagicMock()
+    # First claim succeeds
+    fake_redis.set.return_value = True
+    fake_redis.get.return_value = None
+    fake_redis.ttl.return_value = 3600
+
+    claim1 = claim_ticket(fake_redis, "ticket-1", "Priya")
+    assert claim1.claimed_by == "Priya"
+    assert fake_redis.set.called
+
+    # Second claim should raise
+    fake_redis.set.return_value = False  # NX fails
+    fake_redis.get.return_value = b"Priya"
+    try:
+        claim_ticket(fake_redis, "ticket-1", "Sam")
+        raise AssertionError("second claim should have raised")
+    except ValueError as e:
+        assert "already claimed by Priya" in str(e)
+
+    return "claim prevents race with 409"
+
+
+def check_release_only_claimant():
+    from app.queue import release_claim
+    from unittest.mock import MagicMock
+
+    fake_redis = MagicMock()
+    # Lua script returns 1 for claimant, 0 for non-claimant
+    fake_redis.eval.side_effect = [1, 0]
+
+    assert release_claim(fake_redis, "ticket-1", "Priya") is True
+    assert release_claim(fake_redis, "ticket-1", "Sam") is False
+
+    return "release works only for claimant"
+
+
+def check_sla_status_in_list():
+    import inspect
+    from app.main import list_tickets
+    source = inspect.getsource(list_tickets)
+    assert "claim" in source, "list_tickets missing claim logic"
+    assert "sla_status" in source or "sla_deadline" in source, "list_tickets missing SLA fields"
+    return "list endpoint includes claim/SLA info"
 
 
 def check_audit_append_only_trigger_defined():
@@ -2566,6 +2677,8 @@ def check_console_lists_all_api_endpoints():
         "/v1/tickets/{ticket_id}",
         "/v1/tickets/{ticket_id}/approve",
         "/v1/tickets/{ticket_id}/reject",
+        "/v1/tickets/{ticket_id}/claim",
+        "/v1/tickets/{ticket_id}/release",
     }
     assert api_paths == expected, f"Unexpected API surface: {sorted(api_paths)}"
     ticket_methods = {
@@ -2857,6 +2970,8 @@ def main():
         ("is_injection only on injection group", check_golden_cases_injection_flag),
         ("scoring functions work on fabricated rows", check_golden_cases_scoring),
         ("Wilson CIs + multi-trial report", check_eval_wilson_and_trials),
+        ("heldout eval set exists and valid", check_heldout_eval_set_exists),
+        ("eval runner supports --cases for heldout", check_eval_runner_supports_heldout),
     ])
     run_group(15, "Day 21 approve/reject endpoints (offline)", [
         ("audit_events append-only trigger defined after migration", check_audit_append_only_trigger_defined),
@@ -2898,6 +3013,13 @@ def main():
 
     run_group(20, "Worker liveness + alerts (offline)", [
         ("heartbeat Redis/gauge + /health + Prometheus rules", check_worker_heartbeat_and_health),
+    ])
+
+    run_group(21, "Queue claim/lock + SLA (offline)", [
+        ("claim/lock/assignment endpoints exist", check_queue_claim_endpoints),
+        ("claim prevents race with 409", check_claim_prevents_race),
+        ("release works only for claimant", check_release_only_claimant),
+        ("SLA status computed in list endpoint", check_sla_status_in_list),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")

@@ -17,6 +17,14 @@ from app.auth import get_current_role, require_approver, validate_api_keys
 from app.agent import VALID_TRANSITIONS
 from app.db import get_conn, init_db, log_audit_event
 from app.heartbeat import worker_heartbeat_status
+from app.queue import (
+    claim_ticket,
+    release_claim,
+    get_claim,
+    extend_claim,
+    ClaimInfo,
+    SLAConfig,
+)
 
 
 TicketStatus = Literal[
@@ -344,6 +352,20 @@ def list_tickets(
             if created_at is not None
             else None
         )
+        
+        # Get claim info for PENDING_APPROVAL tickets
+        claim_info = None
+        if row["status"] == "PENDING_APPROVAL":
+            claim = get_claim(redis_client, str(row["id"]))
+            if claim:
+                claim_info = {
+                    "claimed_by": claim.claimed_by,
+                    "claimed_at": claim.claimed_at,
+                    "expires_at": claim.expires_at,
+                    "sla_deadline": claim.sla_deadline,
+                    "sla_status": claim.sla_status,
+                }
+        
         tickets.append(
             {
                 "id": str(row["id"]),
@@ -356,6 +378,7 @@ def list_tickets(
                 "category": triage_result.get("category"),
                 "confidence_score": triage_result.get("confidence_score"),
                 "in_scope": triage_result.get("in_scope"),
+                "claim": claim_info,
             }
         )
 
@@ -524,3 +547,91 @@ def reject_ticket(
         conn.close()
 
     return {"ticket_id": str(ticket_id), "status": "REJECTED"}
+
+
+class ClaimRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sla_seconds: int | None = Field(default=None, ge=60, le=604800)  # 1 min to 1 week
+
+
+class ClaimResponse(BaseModel):
+    ticket_id: str
+    claimed_by: str
+    claimed_at: float
+    expires_at: float
+    sla_deadline: float
+    sla_status: str
+
+
+@app.post("/v1/tickets/{ticket_id}/claim", response_model=ClaimResponse)
+def claim_ticket_endpoint(
+    ticket_id: uuid.UUID,
+    payload: ClaimRequest,
+    actor_id: str = Depends(require_approver),
+):
+    """Claim a PENDING_APPROVAL ticket for review."""
+    # Verify ticket exists and is in PENDING_APPROVAL
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT status FROM tickets WHERE id = %s",
+                (ticket_id,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Ticket not found")
+            if row["status"] != "PENDING_APPROVAL":
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Can only claim PENDING_APPROVAL tickets (current: {row['status']})",
+                )
+    finally:
+        conn.close()
+    
+    sla_config = SLAConfig(sla_seconds=payload.sla_seconds) if payload.sla_seconds else None
+    try:
+        claim_info = claim_ticket(redis_client, str(ticket_id), actor_id, sla_config)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    
+    return ClaimResponse(
+        ticket_id=str(ticket_id),
+        claimed_by=claim_info.claimed_by,
+        claimed_at=claim_info.claimed_at,
+        expires_at=claim_info.expires_at,
+        sla_deadline=claim_info.sla_deadline,
+        sla_status=claim_info.sla_status,
+    )
+
+
+@app.post("/v1/tickets/{ticket_id}/release")
+def release_ticket_claim(
+    ticket_id: uuid.UUID,
+    actor_id: str = Depends(require_approver),
+):
+    """Release a claim on a ticket."""
+    released = release_claim(redis_client, str(ticket_id), actor_id)
+    if not released:
+        raise HTTPException(status_code=409, detail="Ticket not claimed by you or not claimed")
+    return {"ticket_id": str(ticket_id), "released": True}
+
+
+@app.get("/v1/tickets/{ticket_id}/claim")
+def get_ticket_claim(
+    ticket_id: uuid.UUID,
+    _role: str = Depends(get_current_role),
+):
+    """Get current claim info for a ticket."""
+    claim = get_claim(redis_client, str(ticket_id))
+    if not claim:
+        return {"ticket_id": str(ticket_id), "claimed": False}
+    return {
+        "ticket_id": str(ticket_id),
+        "claimed": True,
+        "claimed_by": claim.claimed_by,
+        "claimed_at": claim.claimed_at,
+        "expires_at": claim.expires_at,
+        "sla_deadline": claim.sla_deadline,
+        "sla_status": claim.sla_status,
+    }

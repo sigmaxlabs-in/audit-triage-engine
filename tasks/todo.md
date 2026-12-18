@@ -1,13 +1,14 @@
-# Hardening Sprint R2 — Todo
+# Hardening Sprint R3 — Todo
 
-- [x] **Task 1:** Deterministic scope allowlist + admin deny patterns; pass `service_name` to `decide_next_state`; tests/docs.
-- [x] **Task 2:** Per-user `APPROVER_TOKENS` auth; remove shared approver key and `X-Actor-Id` auth; update local `.env`, `.env.example`, checks/docs.
-- [x] **Task 3:** Mandatory `reviewed_evidence: true` approval attestation + audit; update console/API tester/curl/Playwright/docs.
-- [x] **Task 4:** Eval runner `--trials`, Wilson 95% CIs, false auto-approve + stability metrics, offline tests.
-- [x] **Task 5:** Worker heartbeat metric + Redis signal, Prometheus alert rules, `/health` worker status, optional paid LLM fallback; tests/docs.
-- [x] **Task 6:** Queue list filters/sort/age/reason + console controls; offline/Playwright checks.
-- [x] **Task 7:** Threat model doc + README/spec/notes/PILOT/console docs sync; eval framing truth pass.
-- [x] **CP1 verify:** offline checks; local `.env` rotated to per-user tokens; restart API; secret grep.
-- [x] **CP2 verify:** offline checks; Playwright with new auth/attestation/queue; live health/metrics/approval smoke.
-- [ ] **Commit:** atomic commit(s); push if remote workflow expected.
-- [ ] **Interview:** start second Orca mock interview worker using another free OpenRouter model; conduct and collect report.
+- [x] **Task 1 (L):** Held-out eval set + multi-trial runner + offline check
+- [x] **Task 2 (M):** Queue claim/lock/assignment + SLA clock (`app/queue.py`)
+- [ ] **Task 3 (M):** OIDC/SSO/MFA/e-signature integration points (`app/auth.py`)
+- [ ] **Task 4 (M):** WORM/signed audit export (`app/audit_export.py`)
+- [ ] **Task 5 (S):** Alertmanager paging placeholder (`prometheus_alerts.yml`, compose)
+- [ ] **Task 6 (S):** Pilot start criteria gate (`docs/PILOT.md`)
+- [ ] **Task 7 (S):** Threat model paid-fallback update (`docs/THREAT_MODEL.md`)
+- [x] **CP1 verify:** Held-out eval runs 5 trials, Wilson CIs, offline check
+- [x] **CP2 verify:** Queue claim/lock race test; auth dev/prod mode; offline checks
+- [ ] **CP3 verify:** Signed audit export verifies; Alertmanager starts + test alert; offline checks
+- [ ] **CP4 verify:** PILOT gate checklist; THREAT_MODEL paid-fallback section; full offline check (27 groups)
+- [ ] **Commit:** atomic commit(s); tag `r3-hardening`; push if remote workflow expected

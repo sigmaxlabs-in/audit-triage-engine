@@ -542,6 +542,16 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
       id: "reject", method: "POST", path: "/v1/tickets/{ticket_id}/reject", label: "Reject a pending ticket", keyRole: "approver",
       hint: "Uses a per-user approver token from APPROVER_TOKENS. A non-empty reason is required; only works while PENDING_APPROVAL.",
       body: JSON.stringify({ reason: "Needs more evidence before approval" }, null, 2), idem: false, ticketPath: true
+    },
+    {
+      id: "claim", method: "POST", path: "/v1/tickets/{ticket_id}/claim", label: "Claim a pending ticket", keyRole: "approver",
+      hint: "Uses a per-user approver token. Claims ticket for review with optional SLA (default 4h). Returns claim info with SLA deadline.",
+      body: JSON.stringify({ sla_seconds: 14400 }, null, 2), idem: false, ticketPath: true
+    },
+    {
+      id: "release", method: "POST", path: "/v1/tickets/{ticket_id}/release", label: "Release claim on ticket", keyRole: "approver",
+      hint: "Uses a per-user approver token. Releases your claim on a ticket so others can claim it.",
+      body: null, idem: false, ticketPath: true
     }
   ];
 
@@ -1064,8 +1074,13 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
 
   function actionBarHtml(ticket) {
     if (ticket.status !== "PENDING_APPROVAL") return "";
+    const claim = ticket.claim;
+    const isClaimed = claim && claim.claimed_by;
     return '<section class="approve-bar" aria-label="Approval actions">' +
       '<div class="approve-row">' +
+      (isClaimed
+        ? '<span class="badge neutral">Claimed by ' + esc(claim.claimed_by) + ' · SLA: ' + esc(claim.sla_status || "—") + ' <button type="button" class="btn ghost small" data-action="release-claim">Release</button></span>'
+        : '<button type="button" class="btn secondary" data-action="claim-ticket">Claim ticket</button>') +
       '<button type="button" class="btn primary" data-action="approve">Approve ticket</button>' +
       '<button type="button" class="btn" data-action="reject-open">Reject…</button>' +
       '<span class="muted">Uses your per-user approver token from APPROVER_TOKENS (not SSO/MFA). Approve moves this ticket to EXECUTED.</span>' +
@@ -1342,6 +1357,48 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     }
   }
 
+  async function claimTicket(ticketId) {
+    const key = ensureKey("approver", "claiming a ticket.");
+    if (!key) return;
+    setStatus("Claiming ticket…", "info", true);
+    try {
+      const res = await request("/v1/tickets/" + encodeURIComponent(ticketId) + "/claim", {
+        method: "POST", key: key, body: {}
+      });
+      if (!res.ok) {
+        showApproveMessage(errMessage(res));
+        setStatus("Claim failed: " + errMessage(res), "error");
+        return;
+      }
+      await refreshSelectedTicket(ticketId, key);
+      setStatus("Ticket " + ticketId + " claimed.", "ok");
+    } catch (e) {
+      showApproveMessage(e.message);
+      setStatus("Claim failed: " + e.message, "error");
+    }
+  }
+
+  async function releaseTicketClaim(ticketId) {
+    const key = ensureKey("approver", "releasing a ticket claim.");
+    if (!key) return;
+    setStatus("Releasing claim…", "info", true);
+    try {
+      const res = await request("/v1/tickets/" + encodeURIComponent(ticketId) + "/release", {
+        method: "POST", key: key
+      });
+      if (!res.ok) {
+        showApproveMessage(errMessage(res));
+        setStatus("Release failed: " + errMessage(res), "error");
+        return;
+      }
+      await refreshSelectedTicket(ticketId, key);
+      setStatus("Ticket " + ticketId + " claim released.", "ok");
+    } catch (e) {
+      showApproveMessage(e.message);
+      setStatus("Release failed: " + e.message, "error");
+    }
+  }
+
   function inferCaseId(ticket) {
     const idem = (ticket && ticket.idempotency_key) || "";
     if (!idem.startsWith("eval-")) return null;
@@ -1439,6 +1496,12 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
       } else if (action === "reject-confirm") {
         const ticketId = state.selected && state.selected.ticket && state.selected.ticket.id;
         if (ticketId) await rejectSelected(ticketId);
+      } else if (action === "claim-ticket") {
+        const ticketId = state.selected && state.selected.ticket && state.selected.ticket.id;
+        if (ticketId) await claimTicket(ticketId);
+      } else if (action === "release-claim") {
+        const ticketId = state.selected && state.selected.ticket && state.selected.ticket.id;
+        if (ticketId) await releaseTicketClaim(ticketId);
       } else if (action === "use-ticket") {
         const ticketId = target.getAttribute("data-id");
         $("api-path").value = "/v1/tickets/" + ticketId;
