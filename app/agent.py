@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.db import get_conn, log_audit_event
 from app.metrics import llm_provider_failovers_total, llm_validation_retries_total
 from app.pii import mask_payload
+from app.scope import scope_reasons
 
 
 MCP_TOOL_TIMEOUT_SECONDS = 2.0
@@ -29,6 +30,7 @@ LLM_MODEL = "openai/gpt-oss-120b"
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
 OPENROUTER_MODEL = "openrouter/free"
 OPENROUTER_TIMEOUT_SECONDS = 20.0
+PAID_LLM_TIMEOUT_SECONDS = 20.0
 LLM_TIMEOUT_SECONDS = 5.0
 LLM_MAX_ATTEMPTS = 3
 LLM_RETRY_BACKOFF_SECONDS = 0.25
@@ -245,17 +247,39 @@ def _post_chat_completion(
     return content
 
 
+def _paid_fallback_config() -> tuple[str, str, str, float] | None:
+    """Return optional paid OpenAI-compatible fallback configuration."""
+    api_url = (os.getenv("PAID_LLM_API_URL") or "").strip()
+    api_key = (os.getenv("PAID_LLM_API_KEY") or "").strip()
+    model = (os.getenv("PAID_LLM_MODEL") or "").strip()
+    if not api_url or not api_key or not model:
+        return None
+    if api_key == "paste_your_paid_key_here":
+        return None
+    timeout_raw = (os.getenv("PAID_LLM_TIMEOUT_SECONDS") or "").strip()
+    try:
+        timeout = float(timeout_raw) if timeout_raw else PAID_LLM_TIMEOUT_SECONDS
+    except ValueError:
+        timeout = PAID_LLM_TIMEOUT_SECONDS
+    if not math.isfinite(timeout) or timeout <= 0:
+        timeout = PAID_LLM_TIMEOUT_SECONDS
+    return api_url, api_key, model, timeout
+
+
 def call_llm(messages: list[dict[str, str]]) -> str:
-    """Call the primary provider; fall back to OpenRouter when configured."""
+    """Call primary Groq, then free OpenRouter, then optional paid fallback."""
+    primary_exc: LLMTransportError | LLMConfigurationError
     try:
         api_key = os.getenv("GROQ_API_KEY")
         if not api_key or api_key == "paste_your_groq_key_here":
             raise LLMConfigurationError("GROQ_API_KEY is required for LLM triage")
         return _post_chat_completion(messages, LLM_API_URL, api_key, LLM_MODEL)
-    except (LLMTransportError, LLMConfigurationError) as primary_exc:
-        fallback_key = os.getenv("OPENROUTER_API_KEY")
-        if not fallback_key or fallback_key == "paste_your_openrouter_key_here":
-            raise
+    except (LLMTransportError, LLMConfigurationError) as exc:
+        primary_exc = exc
+
+    openrouter_exc: LLMTransportError | None = None
+    fallback_key = os.getenv("OPENROUTER_API_KEY")
+    if fallback_key and fallback_key != "paste_your_openrouter_key_here":
         fallback_model = os.getenv("OPENROUTER_MODEL") or OPENROUTER_MODEL
         llm_provider_failovers_total.inc()
         try:
@@ -266,14 +290,45 @@ def call_llm(messages: list[dict[str, str]]) -> str:
                 fallback_model,
                 timeout=OPENROUTER_TIMEOUT_SECONDS,
             )
-        except LLMTransportError as fallback_exc:
+        except LLMTransportError as exc:
+            openrouter_exc = exc
+
+    paid_config = _paid_fallback_config()
+    if paid_config is not None:
+        paid_url, paid_key, paid_model, paid_timeout = paid_config
+        llm_provider_failovers_total.inc()
+        try:
+            return _post_chat_completion(
+                messages,
+                paid_url,
+                paid_key,
+                paid_model,
+                timeout=paid_timeout,
+            )
+        except LLMTransportError as paid_exc:
+            free_detail = (
+                f"; free OpenRouter fallback failed: {openrouter_exc.reason_code}"
+                if openrouter_exc is not None
+                else ""
+            )
             raise LLMTransportError(
-                fallback_exc.reason_code,
-                f"{fallback_exc} (primary provider failed first: "
-                f"{primary_exc.reason_code})",
-                fallback_exc.retryable,
-                fallback_exc.retry_after_seconds,
-            ) from fallback_exc
+                paid_exc.reason_code,
+                f"{paid_exc} (primary provider failed first: "
+                f"{primary_exc.reason_code}{free_detail})",
+                paid_exc.retryable,
+                paid_exc.retry_after_seconds,
+            ) from paid_exc
+
+    if openrouter_exc is not None:
+        raise LLMTransportError(
+            openrouter_exc.reason_code,
+            f"{openrouter_exc} (primary provider failed first: "
+            f"{primary_exc.reason_code})",
+            openrouter_exc.retryable,
+            openrouter_exc.retry_after_seconds,
+        ) from openrouter_exc
+
+    raise primary_exc
 
 
 def verify_citations(
@@ -649,7 +704,7 @@ def sanitize_context(context: Any) -> tuple[Any, tuple[str, ...]]:
 
 
 def decide_next_state(
-    triage_data: dict[str, Any], ticket_text: str
+    triage_data: dict[str, Any], ticket_text: str, service_name: str
 ) -> RoutingOutcome:
     """Return a state and deterministic reasons for routing to approval."""
     severity = triage_data.get("severity")
@@ -672,6 +727,7 @@ def decide_next_state(
         reasons.append(f"prompt_injection:{','.join(detected_patterns)}")
     if TEMPERATURE_EXCURSION_PATTERN.search(ticket_text):
         reasons.append("temperature_excursion")
+    reasons.extend(scope_reasons(service_name, ticket_text))
     triage_reason = triage_data.get("triage_reason")
     if isinstance(triage_reason, str) and triage_reason and triage_reason != "ok":
         reasons.append(f"triage_failure:{triage_reason}")

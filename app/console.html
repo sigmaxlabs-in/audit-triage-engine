@@ -82,7 +82,7 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 600; letter-spacing: -0.005
 .keys-inner { max-width: 1120px; margin: 0 auto; padding: 14px 24px 18px; }
 .keys-note { margin: 0 0 12px; font-size: 13px; color: var(--muted); max-width: 74ch; }
 .keys-warn { margin: 0 0 10px; font-size: 13.5px; color: var(--fail); font-weight: 600; }
-.keys-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; max-width: 920px; }
+.keys-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 920px; }
 .keys-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .keys-state { font-size: 13px; color: var(--pass); }
 
@@ -90,6 +90,9 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 600; letter-spacing: -0.005
 .queue-head { margin: 0 0 10px; align-items: flex-start; }
 .queue-head h2 { font-size: 16px; margin: 0; }
 .queue-head p { margin: 3px 0 0; font-size: 13px; color: var(--muted); }
+.queue-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 0 0 12px; }
+.queue-controls .field { min-width: 150px; }
+.queue-controls input, .queue-controls select { min-height: 34px; }
 .queue-list { min-height: 40px; }
 .queue-list-ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .queue-row {
@@ -274,6 +277,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
 }
 .approve-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .approve-row .muted { font-size: 12.5px; }
+.attest { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink); flex-basis: 100%; }
+.attest input { width: 16px; height: 16px; }
 .reject-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .reject-form input { flex: 1; min-width: 220px; width: auto; }
 .inline-error { margin: 0; color: var(--fail); font-size: 13.5px; font-weight: 600; }
@@ -345,16 +350,13 @@ details.raw pre {
   <section id="keys-panel" class="keys" hidden aria-label="API keys">
     <div class="keys-inner">
       <p class="keys-warn" id="keys-warn" hidden></p>
-      <p class="keys-note">Enter the keys from your local <code>.env</code>. They are kept in this tab's session storage and only sent as <code>X-API-Key</code> to this server. The approver name is recorded as <code>approver:&lt;name&gt;</code> in the audit trail; it is asserted, not SSO.</p>
+      <p class="keys-note">Enter the keys from your local <code>.env</code>. They are kept in this tab's session storage and only sent as <code>X-API-Key</code> to this server. The approver token resolves to a reviewer name from <code>APPROVER_TOKENS</code> and is recorded as <code>approver:&lt;name&gt;</code>; this is per-user local credential attribution, not SSO/MFA.</p>
       <div class="keys-grid">
         <label class="field">Submitter key
           <input id="key-submitter" type="password" autocomplete="off" spellcheck="false" placeholder="SUBMITTER_API_KEY">
         </label>
-        <label class="field">Approver key
-          <input id="key-approver" type="password" autocomplete="off" spellcheck="false" placeholder="APPROVER_API_KEY">
-        </label>
-        <label class="field">Approver name (audit trail)
-          <input id="actor-id" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. Priya (asserted, not SSO)">
+        <label class="field">Approver token (from APPROVER_TOKENS)
+          <input id="key-approver" type="password" autocomplete="off" spellcheck="false" placeholder="paste one Name:token value's token">
         </label>
       </div>
       <div class="keys-actions">
@@ -461,11 +463,26 @@ details.raw pre {
       <div class="section-head queue-head">
         <div>
           <h2 id="queue-title">Pending approvals</h2>
-          <p>Tickets waiting for a human decision, newest first. Select one to inspect.</p>
+          <p>Tickets waiting for a human decision. Filter by routing reason, sort by age or severity, then select one to inspect.</p>
         </div>
         <button type="button" class="btn small" id="queue-refresh">Refresh</button>
       </div>
-      <div id="pending-queue" class="queue-list" role="status" aria-live="polite"><p class="muted small">Add a submitter or approver key to load pending approvals.</p></div>
+      <div class="queue-controls">
+        <label class="field">Reason contains
+          <input id="queue-reason" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. high_severity">
+        </label>
+        <label class="field">Sort
+          <select id="queue-sort">
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+            <option value="severity">Severity</option>
+          </select>
+        </label>
+        <label class="field">Min age (seconds)
+          <input id="queue-min-age" type="number" min="0" step="1" placeholder="0">
+        </label>
+      </div>
+      <div id="pending-queue" class="queue-list" role="status" aria-live="polite"><p class="muted small">Add a submitter or approver token to load pending approvals.</p></div>
     </section>
     <form id="open-ticket-form" class="open-ticket" novalidate>
       <label class="field">Open ticket by ID
@@ -510,7 +527,7 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     },
     {
       id: "list", method: "GET", path: "/v1/tickets?status=PENDING_APPROVAL&limit=50", label: "List pending approvals", keyRole: "any",
-      hint: "Uses the submitter or approver key. Optional status filter and limit (1-100); newest first.", body: null, idem: false
+      hint: "Uses the submitter or approver key. Optional status, reason substring, min_age_seconds, sort (newest/oldest/severity), limit (1-100).", body: null, idem: false
     },
     {
       id: "get", method: "GET", path: "/v1/tickets/{ticket_id}", label: "Get ticket + audit trail", keyRole: "any",
@@ -518,18 +535,18 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     },
     {
       id: "approve", method: "POST", path: "/v1/tickets/{ticket_id}/approve", label: "Approve a pending ticket", keyRole: "approver",
-      hint: "Uses the approver key plus the approver name (X-Actor-Id, asserted). Only works while the ticket is PENDING_APPROVAL.",
-      body: JSON.stringify({ note: "Approved in demo console" }, null, 2), idem: false, ticketPath: true, actorHeader: true
+      hint: "Uses a per-user approver token from APPROVER_TOKENS. Requires reviewed_evidence: true attestation; only works while PENDING_APPROVAL.",
+      body: JSON.stringify({ note: "Approved in demo console", reviewed_evidence: true, reviewed_citations: [] }, null, 2), idem: false, ticketPath: true
     },
     {
       id: "reject", method: "POST", path: "/v1/tickets/{ticket_id}/reject", label: "Reject a pending ticket", keyRole: "approver",
-      hint: "Uses the approver key plus the approver name (X-Actor-Id, asserted). A non-empty reason is required; only works while PENDING_APPROVAL.",
-      body: JSON.stringify({ reason: "Needs more evidence before approval" }, null, 2), idem: false, ticketPath: true, actorHeader: true
+      hint: "Uses a per-user approver token from APPROVER_TOKENS. A non-empty reason is required; only works while PENDING_APPROVAL.",
+      body: JSON.stringify({ reason: "Needs more evidence before approval" }, null, 2), idem: false, ticketPath: true
     }
   ];
 
   const state = {
-    keys: { submitter: "", approver: "", actor: "" },
+    keys: { submitter: "", approver: "" },
     activeTab: "cases",
     selected: null,
     liveByCase: Object.create(null),
@@ -603,7 +620,6 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     try {
       sessionStorage.setItem("console.submitter", state.keys.submitter);
       sessionStorage.setItem("console.approver", state.keys.approver);
-      sessionStorage.setItem("console.actor", state.keys.actor);
     } catch (e) { /* storage may be unavailable; keys stay in memory */ }
   }
 
@@ -611,11 +627,9 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     try {
       state.keys.submitter = sessionStorage.getItem("console.submitter") || "";
       state.keys.approver = sessionStorage.getItem("console.approver") || "";
-      state.keys.actor = sessionStorage.getItem("console.actor") || "";
     } catch (e) { /* ignore */ }
     $("key-submitter").value = state.keys.submitter;
     $("key-approver").value = state.keys.approver;
-    $("actor-id").value = state.keys.actor;
   }
 
   function closeKeys() {
@@ -656,13 +670,6 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
       "Enter a submitter or approver key to continue: " + purpose,
       state.keys.submitter ? "key-approver" : "key-submitter"
     );
-    return null;
-  }
-
-  function ensureActor() {
-    const actor = (state.keys.actor || "").trim();
-    if (actor) return actor;
-    openKeys("Enter an approver name for the audit trail.", "actor-id");
     return null;
   }
 
@@ -730,12 +737,13 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     const text = $("health-text");
     try {
       const res = await fetch("/health");
-      if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status === "ok") {
         wrap.className = "health ok";
         text.textContent = "Service healthy";
       } else {
         wrap.className = "health fail";
-        text.textContent = "Service degraded";
+        text.textContent = data.worker === "stale" ? "Worker stale" : "Service degraded";
       }
     } catch (e) {
       wrap.className = "health fail";
@@ -759,7 +767,6 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     $("keys-save").addEventListener("click", () => {
       state.keys.submitter = $("key-submitter").value.trim();
       state.keys.approver = $("key-approver").value.trim();
-      state.keys.actor = $("actor-id").value.trim();
       saveKeysToSession();
       $("keys-warn").hidden = true;
       $("keys-state").textContent = (state.keys.submitter || state.keys.approver) ? "Saved for this tab." : "No keys entered.";
@@ -769,10 +776,8 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     $("keys-clear").addEventListener("click", () => {
       state.keys.submitter = "";
       state.keys.approver = "";
-      state.keys.actor = "";
       $("key-submitter").value = "";
       $("key-approver").value = "";
-      $("actor-id").value = "";
       saveKeysToSession();
       $("keys-state").textContent = "Cleared.";
       setStatus("API keys cleared from this tab.", "info");
@@ -780,15 +785,39 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
   }
 
   /* Pending approvals queue */
+  function fmtAge(seconds) {
+    if (typeof seconds !== "number" || !isFinite(seconds) || seconds < 0) return "—";
+    if (seconds < 60) return Math.floor(seconds) + "s";
+    if (seconds < 3600) return Math.floor(seconds / 60) + "m";
+    if (seconds < 86400) return Math.floor(seconds / 3600) + "h";
+    return Math.floor(seconds / 86400) + "d";
+  }
+
+  function queueQuery() {
+    const params = new URLSearchParams();
+    params.set("status", "PENDING_APPROVAL");
+    params.set("limit", "50");
+    const reason = (($("queue-reason") && $("queue-reason").value) || "").trim();
+    if (reason) params.set("reason", reason);
+    const sort = ($("queue-sort") && $("queue-sort").value) || "newest";
+    params.set("sort", sort);
+    const minAgeRaw = (($("queue-min-age") && $("queue-min-age").value) || "").trim();
+    if (minAgeRaw !== "") {
+      const minAge = Number(minAgeRaw);
+      if (Number.isFinite(minAge) && minAge >= 0) params.set("min_age_seconds", String(Math.floor(minAge)));
+    }
+    return params.toString();
+  }
+
   async function refreshPendingQueue(interactive) {
     const host = $("pending-queue");
     if (!host) return;
     const key = state.keys.submitter || state.keys.approver;
     if (!key) {
-      host.innerHTML = '<p class="muted small">Add a submitter or approver key in API keys to load pending approvals.</p>';
+      host.innerHTML = '<p class="muted small">Add a submitter or approver token in API keys to load pending approvals.</p>';
       if (interactive) {
         openKeys(
-          "Enter a submitter or approver key to load pending approvals.",
+          "Enter a submitter or approver token to load pending approvals.",
           state.keys.submitter ? "key-approver" : "key-submitter"
         );
       }
@@ -796,25 +825,27 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     }
     host.innerHTML = '<p class="muted small">Loading pending approvals…</p>';
     try {
-      const res = await request("/v1/tickets?status=PENDING_APPROVAL&limit=50", { key: key });
+      const res = await request("/v1/tickets?" + queueQuery(), { key: key });
       if (!res.ok) {
         host.innerHTML = '<p class="muted small">Could not load pending approvals: ' + esc(errMessage(res)) + "</p>";
         return;
       }
       const tickets = (res.data && Array.isArray(res.data.tickets)) ? res.data.tickets : [];
       if (!tickets.length) {
-        host.innerHTML = '<p class="muted small">No tickets are waiting for approval.</p>';
+        host.innerHTML = '<p class="muted small">No tickets are waiting for approval with these filters.</p>';
         return;
       }
       host.innerHTML = '<ul class="queue-list-ul">' + tickets.map((t) => {
         const sev = t.severity ? esc(t.severity) : "—";
         const conf = typeof t.confidence_score === "number" ? " · conf " + t.confidence_score.toFixed(2) : "";
         const scope = t.in_scope === false ? " · out of scope" : "";
+        const reason = t.routing_reason ? " · " + esc(t.routing_reason) : "";
+        const age = typeof t.age_seconds === "number" ? " · age " + fmtAge(t.age_seconds) : "";
         const shortId = String(t.id || "").slice(0, 8);
         return '<li><button type="button" class="queue-row" data-action="open-queue-ticket" data-id="' + esc(t.id) + '" title="' + esc(t.id) + '">' +
           statusBadge(t.status) +
           '<span class="qservice">' + esc(t.service_name || "unknown service") + "</span>" +
-          '<span class="qmeta mono">' + sev + conf + scope + "</span>" +
+          '<span class="qmeta mono">' + sev + conf + scope + reason + age + "</span>" +
           '<span class="qid mono">' + esc(shortId) + "</span>" +
           '<span class="qtime mono">' + esc(fmtTime(t.created_at)) + "</span>" +
           "</button></li>";
@@ -826,6 +857,10 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
 
   function bindQueue() {
     $("queue-refresh").addEventListener("click", () => refreshPendingQueue(true));
+    ["queue-reason", "queue-sort", "queue-min-age"].forEach((id) => {
+      const el = $(id);
+      if (el) el.addEventListener("change", () => refreshPendingQueue(false));
+    });
   }
 
   /* Cases */
@@ -1033,7 +1068,8 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
       '<div class="approve-row">' +
       '<button type="button" class="btn primary" data-action="approve">Approve ticket</button>' +
       '<button type="button" class="btn" data-action="reject-open">Reject…</button>' +
-      '<span class="muted">Uses the approver key and approver name (asserted, not SSO). Approve moves this ticket to EXECUTED.</span>' +
+      '<span class="muted">Uses your per-user approver token from APPROVER_TOKENS (not SSO/MFA). Approve moves this ticket to EXECUTED.</span>' +
+      '<label class="attest"><input type="checkbox" id="review-attestation"> I reviewed the evidence and cited SOPs.</label>' +
       "</div>" +
       '<div id="reject-form" class="reject-form" hidden>' +
       '<label class="sr-only" for="reject-reason">Rejection reason</label>' +
@@ -1249,13 +1285,20 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
   async function approveSelected(ticketId) {
     const key = ensureKey("approver", "approving a ticket.");
     if (!key) return;
-    const actor = ensureActor();
-    if (!actor) return;
+    const attest = $("review-attestation");
+    if (!attest || !attest.checked) {
+      showApproveMessage("Confirm you reviewed the evidence and cited SOPs before approving.");
+      if (attest) attest.focus();
+      return;
+    }
+    const selectedTicket = state.selected && state.selected.ticket ? state.selected.ticket : null;
+    const tr = selectedTicket && selectedTicket.triage_result && typeof selectedTicket.triage_result === "object" ? selectedTicket.triage_result : {};
+    const cited = Array.isArray(tr.cited_sop_ids) ? tr.cited_sop_ids.filter((id) => typeof id === "string") : [];
     showApproveMessage("");
     setStatus("Approving ticket…", "info", true);
     try {
       const res = await request("/v1/tickets/" + encodeURIComponent(ticketId) + "/approve", {
-        method: "POST", key: key, headers: { "X-Actor-Id": actor }, body: { note: "Approved in demo console" }
+        method: "POST", key: key, body: { note: "Approved in demo console", reviewed_evidence: true, reviewed_citations: cited }
       });
       if (!res.ok) {
         showApproveMessage(errMessage(res));
@@ -1273,8 +1316,6 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
   async function rejectSelected(ticketId) {
     const key = ensureKey("approver", "rejecting a ticket.");
     if (!key) return;
-    const actor = ensureActor();
-    if (!actor) return;
     const input = $("reject-reason");
     const reason = input ? input.value.trim() : "";
     if (!reason) {
@@ -1286,7 +1327,7 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     setStatus("Rejecting ticket…", "info", true);
     try {
       const res = await request("/v1/tickets/" + encodeURIComponent(ticketId) + "/reject", {
-        method: "POST", key: key, headers: { "X-Actor-Id": actor }, body: { reason: reason }
+        method: "POST", key: key, body: { reason: reason }
       });
       if (!res.ok) {
         showApproveMessage(errMessage(res));
@@ -1432,9 +1473,8 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
 
   function keyNoteFor(endpoint) {
     if (endpoint.keyRole === "none") return "No key needed";
-    if (endpoint.actorHeader) return "Uses approver key + approver name (X-Actor-Id)";
     if (endpoint.keyRole === "submitter") return "Uses submitter key";
-    if (endpoint.keyRole === "approver") return "Uses approver key";
+    if (endpoint.keyRole === "approver") return "Uses per-user approver token";
     return "Uses submitter or approver key";
   }
 
@@ -1496,11 +1536,6 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
         key = resolved;
       }
       const headers = {};
-      if (endpoint.actorHeader) {
-        const actor = ensureActor();
-        if (!actor) return;
-        headers["X-Actor-Id"] = actor;
-      }
       if (endpoint.idem) {
         const idem = $("api-idem").value.trim();
         if (!idem) {

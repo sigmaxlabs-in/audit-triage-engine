@@ -1,0 +1,38 @@
+groups:
+  - name: triage-worker
+    rules:
+      - alert: TriageWorkerHeartbeatMissing
+        expr: absent(worker_heartbeat_timestamp_seconds)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Triage worker metrics are absent"
+          description: "Prometheus has no worker_heartbeat_timestamp_seconds series. Check that the worker container is running and scrape target worker:9100 is up."
+
+      - alert: TriageWorkerHeartbeatStale
+        expr: time() - worker_heartbeat_timestamp_seconds > 120
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Triage worker heartbeat is stale"
+          description: "The worker has not published a heartbeat for more than 120 seconds."
+
+      - alert: TriageQueueBacklog
+        expr: worker_queue_depth > 50
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Triage queue backlog is above 50 tickets"
+          description: "worker_queue_depth has remained above 50 for 5 minutes."
+
+      - alert: TriageAbandonedTickets
+        expr: increase(triage_abandoned_total[10m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Triage worker abandoned a ticket"
+          description: "A ticket reached an abandonment reason in the last 10 minutes. Inspect logs and the pending approval queue."

@@ -23,12 +23,16 @@ from app.agent import (
     transition_ticket,
 )
 from app.db import get_conn, log_audit_event
+from app.heartbeat import WORKER_HEARTBEAT_KEY
 from app.rag import current_sop_version
 from app.metrics import (
     llm_validation_retries_total,
     tickets_total,
     triage_abandoned_total,
     triage_duration_seconds,
+    worker_heartbeat_timestamp_seconds,
+    worker_processing_depth,
+    worker_queue_depth,
 )
 
 TRIAGE_QUEUE_KEY = "triage_queue"
@@ -42,6 +46,7 @@ MAX_DUE_TICKETS_PER_PASS = 100
 MAX_EVIDENCE_MATCHES = 5
 MAX_EVIDENCE_SNIPPET_CHARS = 240
 MAX_EVIDENCE_ERROR_CHARS = 200
+WORKER_HEARTBEAT_TTL_SECONDS = 180
 
 PROMOTE_DUE_TICKETS_SCRIPT = """
 local due = redis.call(
@@ -162,7 +167,9 @@ def triage_and_route(
     if context.get("tool_errors"):
         triage_data["tool_errors"] = context["tool_errors"]
 
-    routing = decide_next_state(triage_data, ticket["description"])
+    routing = decide_next_state(
+        triage_data, ticket["description"], ticket["service_name"]
+    )
     return outcome, triage_data, routing
 
 
@@ -274,6 +281,26 @@ def _mark_failed(
         raise
     finally:
         conn.close()
+
+
+def record_worker_heartbeat(
+    redis_client: redis.Redis, now: float | None = None
+) -> float:
+    """Publish worker liveness to Redis and Prometheus gauges."""
+    current_time = time.time() if now is None else float(now)
+    redis_client.set(
+        WORKER_HEARTBEAT_KEY,
+        f"{current_time:.6f}",
+        ex=WORKER_HEARTBEAT_TTL_SECONDS,
+    )
+    worker_heartbeat_timestamp_seconds.set(current_time)
+    waiting = redis_client.llen(TRIAGE_QUEUE_KEY)
+    processing = redis_client.llen(PROCESSING_QUEUE_KEY)
+    if isinstance(waiting, int) and not isinstance(waiting, bool):
+        worker_queue_depth.set(waiting)
+    if isinstance(processing, int) and not isinstance(processing, bool):
+        worker_processing_depth.set(processing)
+    return current_time
 
 
 def promote_due_tickets(
@@ -603,6 +630,7 @@ def run_worker():
     last_recovery_sweep = 0.0
     while True:
         try:
+            record_worker_heartbeat(r)
             now = time.time()
             if now - last_recovery_sweep >= RECOVERY_SWEEP_INTERVAL_SECONDS:
                 recovered = recover_stale_tickets(r)

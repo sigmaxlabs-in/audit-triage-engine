@@ -24,15 +24,15 @@ Before writing a single line of code, read this table once. Every "scary" engine
 | **Hybrid Search (`pgvector` + PostgreSQL full-text search)** | **Librarian using both Index + Meaning** | Combines exact keyword matching (finds `"SOP-202"` even if phrasing differs) with meaning matching (knows `"too warm"` means `"temperature excursion"`). |
 | **MCP SDK (`MCPServer`)** | **USB-C port for AI tools** | The prototype exposes three narrow, read-only tools (`search_sop_policy`, `get_service_sla_stats`, `check_duplicate_tickets`). They connect through `MCP_DATABASE_URL` using the SELECT-only `mcp_ro` role; API/worker keep `DATABASE_URL`. |
 | **Finite State Machine (FSM)** | **Board game with strict arrows** | Forces every ticket along legal paths (`RECEIVED -> CONTEXT_GATHERED -> TRIAGED -> PENDING_APPROVAL/AUTO_APPROVED`). The AI cannot jump straight to `EXECUTED`. |
-| **Human-in-the-Loop (HITL)** | **Manager override key** | Approval routing implemented; `POST /v1/tickets/{id}/approve|reject` with `require_approver` role, audit trail, and 403/404/409/422 guards. High-risk tickets route to `PENDING_APPROVAL` for human review. |
-| **Prometheus (`GET /metrics`)** | **Car dashboard gauges** | Implemented: `tickets_total`, `triage_duration_seconds`, `llm_validation_retries_total`, `triage_abandoned_total`. Worker exposes `:9100`, API exposes `:8000/metrics`. |
-| **Golden Eval Gate** | **Final driving test** | Implemented: 20-case suite (`evals/golden_cases.json`), runner (`evals/run_evals.py`), offline checks (`scripts/check_triage.py` Group 14). Latest recorded run `run_report_10.md` (2026-12-18, after `in_scope`): 20/20 schema (100%), 4/4 injection, 20/20 HITL (100%), 16/16 citation (100%), p50 5.267 s / p95 25.307 s; all four gates PASS; `out_of_scope-1` routed `PENDING_APPROVAL`. Prior `run_report_9.md` failed schema at 19/20 (`routine-105` timed out at 300 s); `run_report_8.md` passed gates but auto-approved `out_of_scope-1`; all reports retained. |
+| **Human-in-the-Loop (HITL)** | **Manager override key** | Approval routing implemented; `POST /v1/tickets/{id}/approve|reject` with per-user `APPROVER_TOKENS`, token-resolved actor identity, mandatory `reviewed_evidence: true` on approve, required reason on reject, audit trail, and 403/404/409/422 guards. High-risk/out-of-scope tickets route to `PENDING_APPROVAL` for human review. Static tokens are not SSO/MFA/e-signatures. |
+| **Prometheus (`GET /metrics`)** | **Car dashboard gauges** | Implemented: `tickets_total`, `triage_duration_seconds`, `llm_validation_retries_total`, `triage_abandoned_total`, `worker_heartbeat_timestamp_seconds`, `worker_queue_depth`, `worker_processing_depth`. Worker exposes `:9100`, API exposes `:8000/metrics`; `/health` reports worker freshness; local Prometheus rules alert on heartbeat/backlog/abandonment. |
+| **Golden Eval Gate** | **Final driving test** | Implemented: 20-case suite (`evals/golden_cases.json`), runner (`evals/run_evals.py`) with optional `--trials` (Wilson 95% CIs, false auto-approval count/rate, per-case stability), offline checks (`scripts/check_triage.py` Group 14 plus Groups 19–20). Latest recorded single-trial run `run_report_10.md` (2026-12-18, after `in_scope`): 20/20 schema (100%), 4/4 injection, 20/20 HITL (100%), 16/16 citation (100%), p50 5.267 s / p95 25.307 s; all four gates PASS; `out_of_scope-1` routed `PENDING_APPROVAL`. Prior `run_report_9.md` failed schema at 19/20 (`routine-105` timed out at 300 s); `run_report_8.md` passed gates but auto-approved `out_of_scope-1`; all reports retained. Single synthetic run is not statistical proof. |
 
 ---
 
 ## 2. How a Ticket Moves Through Your System (Target Blueprint)
 
-The worker now gathers MCP context, runs bounded triage, persists the result, and routes through the deterministic gate with an audited reason. Approval endpoints (`POST /v1/tickets/{id}/approve|reject`), metrics (`/metrics` on API, `:9100` on worker), rate-limit deferral (honors `Retry-After`, 60 s default, three-attempt cap), and provider failover from Groq to OpenRouter (`OPENROUTER_MODEL`, default `openrouter/free`; metric `llm_provider_failovers_total`) are implemented.
+The worker now gathers MCP context, runs bounded triage, persists the result, and routes through the deterministic gate with an audited reason. The deterministic scope policy (`app/scope.py`) allowlists six services and denies explicit administrative requests independent of the model. Approval endpoints (`POST /v1/tickets/{id}/approve|reject`), per-user approver tokens + attestation, metrics (`/metrics` on API, `:9100` on worker), worker heartbeat/Prometheus alerts, queue filters/sort, rate-limit deferral (honors `Retry-After`, 60 s default, three-attempt cap), and provider failover from Groq to free OpenRouter (`OPENROUTER_MODEL`, default `openrouter/free`; optional paid OpenAI-compatible fallback; metric `llm_provider_failovers_total`) are implemented.
 
 ```text
 [1. User / Swagger UI]
@@ -52,15 +52,15 @@ The worker now gathers MCP context, runs bounded triage, persists the result, an
        │      • Tool 2: `get_service_sla_stats` (Checks recent failures for that service)
        │      • Tool 3: `check_duplicate_tickets` (Checks if same issue is already open)
        │
-       ├──► Calls configured Groq triage helper with bounded retries
+       ├──► Calls configured Groq triage helper with bounded retries; fails over to free OpenRouter then optional paid provider
        ├──► Pydantic V2 Inspector checks JSON + verifies cited SOP ID actually exists
        │      (If invalid, sends exact error back to LLM to self-correct — max 2 retries)
        │
        └──► Traffic Cop Rules (Deterministic State Machine):
-              ├── eligible LOW/MEDIUM + confidence >= 0.80 ──► `AUTO_APPROVED`
-              └── HIGH/CRITICAL, invalid evidence, injection or temperature excursion ──► `PENDING_APPROVAL`
+              ├── eligible LOW/MEDIUM + confidence >= 0.80 + allowlisted service + no admin deny pattern + no injection/temperature excursion ──► `AUTO_APPROVED`
+              └── HIGH/CRITICAL, invalid evidence, out-of-scope/non-allowlisted, injection or temperature excursion ──► `PENDING_APPROVAL`
                                                                             │
-                                     `POST /v1/tickets/{id}/approve|reject` ◄────────────┘ (Approver Key)
+                                     `POST /v1/tickets/{id}/approve|reject` ◄────────────┘ (per-user token from APPROVER_TOKENS)
                                             │
                                             ▼
                                        `EXECUTED` / `REJECTED`
@@ -77,7 +77,7 @@ In regulated companies (life sciences, healthcare, logistics, fintech), teams ge
 
 ### Who Uses This Product?
 1. **Submitter (`replace-with-local-submitter-key`):** Any team member or system reporting an issue. Gets an instant tracking ID without waiting for AI.
-2. **Approver:** A compliance or operations manager who reviews flagged tickets via the pending queue (`GET /v1/tickets?status=PENDING_APPROVAL&limit=50`) and `POST /v1/tickets/{id}/approve|reject` with `require_approver` role auth, required asserted `X-Actor-Id` (trimmed non-empty, max 64), optional `note` / required `reason`, and audit trail (`actor=approver:<actor_id>` with `actor_id` in details; asserted, not SSO).
+2. **Approver:** A compliance or operations manager who reviews flagged tickets via the pending queue (`GET /v1/tickets?status=PENDING_APPROVAL` with optional `reason`, `min_age_seconds`, `sort`) and `POST /v1/tickets/{id}/approve|reject` with a per-user token from `APPROVER_TOKENS` (`Name:token,...`), mandatory `reviewed_evidence: true` on approve (optional `note`/`reviewed_citations`), required `reason` on reject, and audit trail (`actor=approver:<name>`, `actor_id`, `review_attestation`). Token possession authenticates as the configured name; this is not SSO/MFA/e-signature, and queue claim/locking is absent.
 3. **Product & Platform Owner (You):** Prometheus monitoring (`/metrics` on API, `:9100` on worker) and the 20-case evaluation suite (`evals/run_evals.py`) are implemented.
 
 ### Non-Negotiable Rules & Release Targets
@@ -115,7 +115,7 @@ docker --version && docker compose version && python3 --version
 
 ### Step B: Get Your Two Free LLM API Keys ($0 Cost)
 1. **Primary Fast LLM (Groq):** Go to `console.groq.com`, sign up for a free account, create an API key, and save it as `GROQ_API_KEY` (we will use `openai/gpt-oss-120b`; verify availability with `GET /openai/v1/models`). When using `response_format=json_object`, include “JSON” in the messages.
-2. **Backup Provider (OpenRouter):** Create a free key at `openrouter.ai` and save it as `OPENROUTER_API_KEY`. When set, `call_llm` falls back to OpenRouter (`OPENROUTER_MODEL`, default `openrouter/free`) after any primary Groq failure. The primary call keeps the 5-second timeout; the fallback call uses `OPENROUTER_TIMEOUT_SECONDS` (default 20 s) because free OpenRouter models are slower.
+2. **Backup Provider (OpenRouter):** Create a free key at `openrouter.ai` and save it as `OPENROUTER_API_KEY`. When set, `call_llm` falls back to OpenRouter (`OPENROUTER_MODEL`, default `openrouter/free`) after any primary Groq failure. The primary call keeps the 5-second timeout; the fallback call uses `OPENROUTER_TIMEOUT_SECONDS` (default 20 s) because free OpenRouter models are slower. An optional paid OpenAI-compatible fallback (`PAID_LLM_API_URL`, `PAID_LLM_API_KEY`, `PAID_LLM_MODEL`, `PAID_LLM_TIMEOUT_SECONDS`) is tried only after both free providers fail and only when configured; when enabled, masked ticket/context data goes to that provider.
 
 ### Step C: Create Your Project Folder & Empty Files
 ```bash
@@ -142,10 +142,15 @@ cat << 'EOF' > .env.example
 DATABASE_URL=postgresql://postgres:postgres@db:5432/triage
 REDIS_URL=redis://redis:6379/0
 SUBMITTER_API_KEY=replace-with-local-submitter-key
-APPROVER_API_KEY=replace-with-local-approver-key
+APPROVER_TOKENS=Priya:replace-with-long-random-token,Sam:replace-with-another-long-random-token
 GROQ_API_KEY=paste_your_groq_key_here
 OPENROUTER_API_KEY=paste_your_openrouter_key_here
-SIMULATE_PRIMARY_429=false
+OPENROUTER_MODEL=openrouter/free
+# Optional paid OpenAI-compatible fallback after Groq and free OpenRouter fail
+# PAID_LLM_API_URL=https://api.openai.com/v1/chat/completions
+# PAID_LLM_API_KEY=paste_your_paid_key_here
+# PAID_LLM_MODEL=gpt-4.1-mini
+# PAID_LLM_TIMEOUT_SECONDS=20
 EOF
 
 cp .env.example .env

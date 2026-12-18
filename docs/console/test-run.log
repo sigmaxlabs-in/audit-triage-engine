@@ -11,12 +11,12 @@
 [step] pending approvals queue loads
 [queue] approve ticket is listed in pending queue
 [step] live submit from composer (waits for worker, up to ~195 s)
-[live submit] Ticket 8adfe941-35e3-40b7-8c2d-7d24ed573edc routed to AUTO_APPROVED in 6 s.
+[live submit] Ticket 1cef4647-d81e-42e4-a543-7d6f69ae6a93 routed to AUTO_APPROVED in 6 s.
 [step] open PENDING_APPROVAL ticket from queue and approve in one click
 [queue] opened ticket from pending queue row
 [approve] PENDING_APPROVAL -> EXECUTED, audit events +1, queue refreshed
 [step] download audit JSON
-[export] ticket-648ff30b-4a4c-464e-b6af-274da49b4f0c.json includes ticket + 6 audit events
+[export] ticket-8fe8b322-ec99-403b-b6f8-6dae24229afc.json includes ticket + 6 audit events
 [step] load second PENDING_APPROVAL ticket and reject with required reason
 [reject] PENDING_APPROVAL -> REJECTED with audited reason, empty reason blocked
 [step] API tester GET ticket
@@ -28,16 +28,16 @@ SUMMARY {
   "url": "http://localhost:8000/console",
   "liveSubmitRequested": true,
   "liveSubmit": "routed",
-  "approveTicketId": "648ff30b-4a4c-464e-b6af-274da49b4f0c",
-  "rejectTicketId": "93d59e1e-26c1-4c8d-b268-9e504a06eff3",
+  "approveTicketId": "8fe8b322-ec99-403b-b6f8-6dae24229afc",
+  "rejectTicketId": "049b3b2f-b341-4159-8bf0-079233110d7e",
   "getTicketId": null,
   "reportName": "run_report_10.md",
-  "liveTicketId": "8adfe941-35e3-40b7-8c2d-7d24ed573edc",
-  "liveStatusText": "Ticket 8adfe941-35e3-40b7-8c2d-7d24ed573edc routed to AUTO_APPROVED in 6 s.",
+  "liveTicketId": "1cef4647-d81e-42e4-a543-7d6f69ae6a93",
+  "liveStatusText": "Ticket 1cef4647-d81e-42e4-a543-7d6f69ae6a93 routed to AUTO_APPROVED in 6 s.",
   "approved": true,
   "approveEventsAdded": 1,
   "auditExport": {
-    "file": "ticket-648ff30b-4a4c-464e-b6af-274da49b4f0c.json",
+    "file": "ticket-8fe8b322-ec99-403b-b6f8-6dae24229afc.json",
     "auditEvents": 6
   },
   "rejected": true,

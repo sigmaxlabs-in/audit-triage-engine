@@ -1,0 +1,82 @@
+# Threat Model — Audit-Ready Agentic Intake & Triage Engine
+
+**Status:** local prototype threat model, reviewed 2026-12-18. This is an engineering working document, not a certification, penetration test, or compliance attestation. No customer pilot or third-party security assessment has run.
+
+## 1. System scope and assumptions
+
+In scope:
+
+- FastAPI intake and console (`app/main.py`, `app/console.html`), approver auth (`app/auth.py`), deterministic routing/scope policy (`app/agent.py`, `app/scope.py`), worker (`workers/triage_worker.py`), MCP read-only tools (`app/mcp_server.py`), SOP retrieval (`app/rag.py`), PII masking (`app/pii.py`), Postgres schema/audit (`app/db.py`), Prometheus metrics/alerts (`app/metrics.py`, `prometheus_alerts.yml`), and the local Docker Compose deployment.
+- Local/single-tenant operation with synthetic or explicitly approved test data. The stack is not hardened for hostile multi-tenant internet exposure.
+
+Key assumptions and deployment boundaries:
+
+- `.env` and runtime secrets are local, gitignored, and never served by `/console` or embedded in HTML. Production would need a secret manager and rotation/revocation procedure.
+- The API/worker Postgres role (`DATABASE_URL`) is trusted application infrastructure. `mcp_ro` is least-privilege hardening for the MCP tool path, not protection from a DBA or superuser.
+- `/console` is an **unauthenticated local demo page**. It exposes only synthetic fixtures and the latest eval report, and all mutating calls still require API credentials, but it must sit behind an access gate if ever hosted.
+- Free/paid LLM providers are external processors. Only masked ticket/context data is sent; the provider boundary and retention terms are not certified by this repo.
+
+## 2. Assets and security objectives
+
+| Asset | Objective |
+|---|---|
+| Ticket decisions and state transitions | Integrity: only valid FSM transitions, no unauthorized auto-approval or execution. |
+| Evidence/citations and `triage_result` | Integrity and availability: decisions must be reconstructable from bounded evidence and SOP version. |
+| Audit trail (`audit_events`) | Integrity and append-only evidence: who did what, when, from which evidence, with what attestation. |
+| Approver and submitter credentials | Confidentiality and attribution: no leaked tokens, no shared approver credential, token maps to configured actor. |
+| Ticket/context data and PII | Confidentiality/minimization at the external LLM boundary; no raw prompts or other tickets' descriptions in the persisted evidence snapshot. |
+| Worker/queue availability | Liveness and backlog visibility; bounded retry/deferral and at-least-once recovery. |
+| SOP corpus | Integrity/freshness: decisions name the corpus version; only reviewed SOP updates are ingested. |
+
+## 3. Actors, entry points, and trust boundaries
+
+| Actor / boundary | Capabilities | Trust level |
+|---|---|---|
+| Submitter (`SUBMITTER_API_KEY`) | `POST /v1/tickets`, `GET /v1/tickets*`, `GET /health`, `GET /metrics`; cannot approve/reject (403). | Authenticated low-privilege API client. |
+| Approver (`APPROVER_TOKENS` entry) | All submitter reads plus `POST /approve` / `POST /reject`; approval requires `reviewed_evidence: true`. | Authenticated human operator; static bearer token maps to configured actor name. |
+| Local console browser | Holds keys in `sessionStorage`; calls existing endpoints; no bypass routes or direct DB. | Local demo user; unauthenticated page, no SSO/MFA. |
+| External LLM provider (Groq, free OpenRouter, optional paid OpenAI-compatible) | Receives masked ticket/context and returns untrusted JSON text. | Untrusted output; external data processor. |
+| MCP tool subprocess (`mcp_ro` / `MCP_DATABASE_URL`) | `SELECT` on `sop_chunks` and `tickets`; read-only transaction; no `audit_events` access. | Least-privilege internal tool boundary. |
+| Redis / Postgres / Prometheus | Queue, state, audit, metrics/alerts. | Trusted local infrastructure; not multi-tenant hardened. |
+| Ticket text, SOP text, duplicate-ticket context | Untrusted content that may contain prompt injection or PII. | Untrusted data, never instructions. |
+
+## 4. Threats, controls, and residual risk
+
+| # | Threat | Implemented controls | Residual risk / gap |
+|---|---|---|---|
+| T1 | Prompt injection in ticket or retrieved context causes unsafe auto-approval | Deterministic gate requires LOW/MEDIUM, `in_scope`, confidence >=0.80, valid citations, allowlisted service, no admin deny pattern, no detected injection/temperature excursion. Context injection is sanitized; ticket description is scanned after zero-width normalization. `EXECUTED` is human-only. | Pattern-based detection misses novel phrasing/euphemisms; model can still misclassify severity/scope. Bounded control, not an unbreakable detector. |
+| T2 | Model misclassifies out-of-scope or administrative request as safe | `TriageDecision.in_scope` + fail-closed missing/non-bool handling; deterministic `app/scope.py` service allowlist and explicit admin deny patterns independent of the model. | Unknown requests that avoid deny patterns can still rely on model `in_scope`; retrieval relevance signal is future work. |
+| T3 | Hallucinated or stale SOP citation | Strict Pydantic schema; cited IDs must exist in retrieved SOPs; self-correction capped at 3 total attempts; `sop_version` stamped; SOP ingest is idempotent/advisory-locked. | Retrieval near-ties can omit the best SOP; human review remains required for uncertain/high-risk cases. |
+| T4 | Unauthorized or unattributed approval | Shared approver key and asserted actor header removed. `APPROVER_TOKENS` (`Name:token,...`) uses timing-safe comparisons; token resolves to configured actor name; approve requires `reviewed_evidence: true`; audit stores `actor_id` + `review_attestation`; 403/404/409/422 guards. | Static bearer tokens can be shared/leaked; no SSO/OIDC, MFA, e-signature, rotation/revocation automation, or two-person approval. Token possession authenticates as that name. |
+| T5 | Concurrent approvers overwrite or duplicate a decision | FSM/status guards return 409 on non-pending tickets; audit trigger is append-only. | No queue claim/locking/assignment; two approvers can race and one gets 409. Reviewer sees the result only on refresh. |
+| T6 | Audit tampering or deletion | Postgres trigger rejects UPDATE/DELETE on `audit_events`; monotonic `seq`; audit includes evidence snapshot and attestation. | Application superuser/DBA can disable triggers or alter roles; no external/WORM audit sink or retention policy. |
+| T7 | Secret leakage via console, repo, or logs | Keys stay in `sessionStorage`; served HTML never embeds env keys (offline check); `.env` is gitignored; no real keys in `.env.example`; logs avoid secrets. | Local browser/session compromise or misconfigured hosting can expose tokens; no secret manager, rotation, or revocation workflow. |
+| T8 | PII sent to LLM provider | `app/pii.py` masks copies before outbound payload; counts persisted in `pii_masked`; evidence snapshot stores bounded metadata/snippets, not raw prompts or other tickets' descriptions. | Precision-first masking misses unlabeled prose names, alternate ID formats, non-Latin scripts, and unknown keys. Raw ticket text remains in local DB for approvers/audit. Paid fallback, if enabled, is an additional external processor. |
+| T9 | Unbounded/failed LLM or provider outage leaves tickets stuck or misrouted | 5 s primary timeout, bounded retries/backoff, 20 s free OpenRouter fallback, opt-in paid fallback, `llm_rate_limited` deferral (3 cap, `Retry-After`), quota/auth/timeout reasons, failure-to-human routing, `triage_abandoned_total`. | Free tiers rate-limit and vary in quality; a fully failed ticket routes to `PENDING_APPROVAL`; worst-case provider chain can exceed latency targets. |
+| T10 | Worker crash/backlog goes unnoticed | Redis heartbeat (`worker:heartbeat`, TTL 180 s) + `worker_heartbeat_timestamp_seconds`, queue/processing gauges; `/health` reports worker freshness; local Prometheus rules for missing/stale heartbeat, backlog, abandonment. | No Alertmanager/paging/on-call; heartbeat can go stale during a long fallback chain; recovery pauses while worker is down. |
+| T11 | Duplicate delivery or crash mid-processing causes repeated work/lost ticket | `BLMOVE` to processing list; `LREM` only after processing; stale non-terminal sweep requeues after 5 min; terminal-state checks make completed redelivery a no-op; rate-limit sorted set. | At-least-once delivery, not exactly-once; redelivery can repeat provider calls. |
+| T12 | MCP tool or DB overreach | MCP uses `MCP_DATABASE_URL` as `mcp_ro` with SELECT only on `sop_chunks`/`tickets`, read-only default, no `audit_events`; tool errors captured in `tool_errors`; MCP timeout. | Application superuser can alter roles; tool failures reduce context and can force human review; no per-tool rate limit. |
+| T13 | Unauthenticated console/public hosting exposes fixtures or enables UI abuse | Console is documented local-only; no real keys in HTML; all API calls still auth-protected. | No front-door auth/rate limiting; do not expose without an access gate. |
+| T14 | Evaluation overclaims safety from one synthetic run | Offline checks assert schema/gate behavior; eval runner supports `--trials`, Wilson 95% CIs, false auto-approval count/rate, per-case stability; earlier failed/variant reports retained; README/PILOT label synthetic/single-run limits. | 20 synthetic cases, no real pilot or held-out production data; LLM/provider variance remains; not a guarantee. |
+
+## 5. Security-relevant implementation notes
+
+- **Routing:** `app/scope.py` + `decide_next_state` in `app/agent.py`; service allowlist is `{cold-storage, engineering, it, manufacturing, procurement, quality}` with explicit admin deny patterns. Missing/unknown services and deny matches fail closed to `PENDING_APPROVAL`.
+- **Authentication:** `app/auth.py` parses `APPROVER_TOKENS`; validates token length (>=16), distinct names/tokens, and separation from submitter key; compares tokens with `secrets.compare_digest`; returns the configured actor name to approval handlers.
+- **Approval contract:** `app/main.py` requires JSON body with `reviewed_evidence: true`; optional `note` and `reviewed_citations`; audit details store `actor_id` and `review_attestation`. Rejection requires non-empty `reason`.
+- **Audit:** `audit_events` append-only trigger in `app/db.py`; `log_audit_event` inserts inside caller transaction; no update/delete endpoints.
+- **Worker liveness:** `workers/triage_worker.py` publishes heartbeat and gauges; `app/heartbeat.py` evaluates freshness; `app/main.py` `/health` returns `status`, `worker`, and `worker_heartbeat_age_seconds`; `prometheus_alerts.yml` holds four alert rules.
+- **Paid fallback:** `app/agent.py` tries Groq, then free OpenRouter, then optional paid OpenAI-compatible provider only when `PAID_LLM_API_URL`, `PAID_LLM_API_KEY`, and `PAID_LLM_MODEL` are all configured. It is off by default.
+- **Eval honesty:** `evals/run_evals.py` supports `--trials` and Wilson intervals; historical `evals/run_report_*.md` files are preserved and never overwritten.
+
+## 6. Explicit gaps / not implemented
+
+- OIDC/SSO, MFA, verified subject claims, token rotation/revocation automation, e-signature, two-person approval policy.
+- Queue claim/locking/assignment; reviewer notifications/SLA escalation; Alertmanager/paging/on-call integration.
+- Hosted staging, external access gate for `/console`, real ITSM/email/Slack intake, execution adapters after approval.
+- Retention/deletion policy, WORM/external audit sink, DBA/superuser separation, formal GxP validation or compliance certification.
+- Larger held-out/real-ticket evaluation, pilot evidence, and third-party penetration test/SAST/DAST procurement package.
+
+## 7. Review triggers
+
+Re-review this threat model when any of the following changes: authentication/identity model, approval policy, external provider configuration (especially enabling paid fallback), `/console` hosting/access, queue semantics, audit storage/retention, SOP ingestion automation, or before any customer pilot or production deployment.

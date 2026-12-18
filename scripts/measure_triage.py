@@ -223,7 +223,9 @@ def measure_case(case: MeasurementCase, index: int) -> MeasurementRow:
         if outcome.decision is not None
         else {"triage_reason": outcome.reason}
     )
-    routing_outcome = decide_next_state(routing_data, case.description)
+    routing_outcome = decide_next_state(
+        routing_data, case.description, case.service_name
+    )
     evidence_ids_normalized = {sop_id.strip() for sop_id in evidence_ids}
     citations_subset = (
         all(

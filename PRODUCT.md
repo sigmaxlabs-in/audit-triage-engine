@@ -13,7 +13,7 @@ Existing FastAPI app serves a single static HTML/CSS/JS console at `GET /console
 ## Users
 
 - **Submitter:** reports an operational issue and gets a ticket ID.
-- **Approver:** reviews `PENDING_APPROVAL` tickets from the pending queue, inspects the evidence snapshot, and approves or rejects with a reason and an asserted approver name (`X-Actor-Id`; traceability, not SSO).
+- **Approver:** reviews `PENDING_APPROVAL` tickets from the pending queue (with optional reason/sort/min-age controls), inspects the evidence snapshot, and approves or rejects using a per-user token from `APPROVER_TOKENS`; approve requires `reviewed_evidence: true`. The token resolves server-side to a configured actor name (`approver:<name>`), which is static bearer authentication plus acknowledgment, not SSO/MFA/e-signature.
 - **Interviewer / evaluator:** tests the system locally during a demo; may ignore any custom console and use Swagger/curl/SQL as standard methods.
 
 ## Product Purpose
@@ -30,7 +30,7 @@ Local Docker Compose stack (FastAPI, worker, Postgres 16 + pgvector, Redis 7, Pr
 
 ## Capabilities and Constraints
 
-Seven HTTP endpoints: `GET /health`, `GET /metrics`, `POST /v1/tickets`, `GET /v1/tickets?status=PENDING_APPROVAL&limit=50`, `GET /v1/tickets/{id}`, `POST /v1/tickets/{id}/approve`, `POST /v1/tickets/{id}/reject`. API keys are validated server-side (`X-API-Key`, submitter vs approver roles); approve/reject also require a trimmed non-empty `X-Actor-Id` (max 64 chars), recorded as `approver:<actor_id>` in the append-only audit trail — asserted traceability, not verified identity. MCP tools connect with the SELECT-only `mcp_ro` Postgres role via `MCP_DATABASE_URL`; the API/worker keep `DATABASE_URL`. The worker persists a bounded `triage_result.evidence` snapshot. The console is additive and read/write via the same API; it never embeds keys in served HTML and never bypasses auth or the FSM. Golden cases are synthetic fixtures. Read-only report data is rendered from the latest `evals/run_report_*.md`.
+Seven HTTP endpoints: `GET /health`, `GET /metrics`, `POST /v1/tickets`, `GET /v1/tickets?status=PENDING_APPROVAL&limit=50`, `GET /v1/tickets/{id}`, `POST /v1/tickets/{id}/approve`, `POST /v1/tickets/{id}/reject`. API credentials are validated server-side (`X-API-Key`): `SUBMITTER_API_KEY` for intake/read, and per-user `APPROVER_TOKENS` (`Name:token,...`) for approve/reject. The token resolves to a configured actor name recorded as `approver:<name>` in the append-only audit trail; approve requires `reviewed_evidence: true` (optional note/citations), reject requires a non-empty reason. This is static per-user bearer authentication with an acknowledgment, not SSO/MFA/e-signature. Deterministic routing adds a service allowlist and admin deny patterns (`app/scope.py`) independent of the model. MCP tools connect with the SELECT-only `mcp_ro` Postgres role via `MCP_DATABASE_URL`; the API/worker keep `DATABASE_URL`. The worker persists a bounded `triage_result.evidence` snapshot and publishes a Redis heartbeat plus Prometheus gauges; `/health` reports worker freshness and local Prometheus alert rules cover heartbeat/backlog/abandonment. The console is additive and read/write via the same API; it never embeds keys in served HTML and never bypasses auth or the FSM. Golden cases are synthetic fixtures; the eval runner supports `--trials` with Wilson 95% CIs, false auto-approval reporting, and per-case stability. Read-only report data is rendered from the latest `evals/run_report_*.md`.
 
 ## Brand Commitments
 

@@ -33,6 +33,19 @@ function readEnvFile(name) {
   return "";
 }
 
+function readApprover() {
+  const raw = readEnvFile("APPROVER_TOKENS");
+  const entries = raw.split(",").map((entry) => entry.trim()).filter(Boolean).map((entry) => {
+    const idx = entry.indexOf(":");
+    if (idx <= 0) return null;
+    return { name: entry.slice(0, idx).trim(), token: entry.slice(idx + 1).trim() };
+  }).filter(Boolean);
+  if (!entries.length) return null;
+  const wanted = (process.env.APPROVER_NAME || "").trim();
+  const selected = (wanted && entries.find((entry) => entry.name === wanted)) || entries[0];
+  return { name: selected.name, token: process.env.APPROVER_TOKEN || selected.token };
+}
+
 function assert(condition, message) {
   if (!condition) throw new Error("ASSERT: " + message);
 }
@@ -44,14 +57,15 @@ function log(step, detail) {
 (async () => {
   fs.mkdirSync(SHOTS, { recursive: true });
   const submitKey = readEnvFile("SUBMITTER_API_KEY");
-  const approverKey = readEnvFile("APPROVER_API_KEY");
+  const approver = readApprover();
+  const approverToken = approver ? approver.token : "";
+  const approverName = approver ? approver.name : "";
   const approveTicket = (process.env.APPROVE_TICKET_ID || "").trim();
   const rejectTicket = (process.env.REJECT_TICKET_ID || "").trim();
   const getTicket = (process.env.GET_TICKET_ID || "").trim();
-  const approverName = (process.env.APPROVER_NAME || "Playwright Approver").trim();
   const liveSubmit = process.env.LIVE_SUBMIT !== "0";
-  assert(approverName && approverName.length <= 64, "APPROVER_NAME must be 1-64 chars");
-  assert(submitKey && approverKey, "SUBMITTER_API_KEY and APPROVER_API_KEY must be set in .env");
+  assert(approverName && approverName.length <= 64, "APPROVER_TOKENS must contain a 1-64 char approver name");
+  assert(submitKey && approverToken, "SUBMITTER_API_KEY and APPROVER_TOKENS must be set in .env");
   if (approveTicket) assert(/^[0-9a-f-]{36}$/i.test(approveTicket), "APPROVE_TICKET_ID must be a UUID");
   if (rejectTicket) assert(/^[0-9a-f-]{36}$/i.test(rejectTicket), "REJECT_TICKET_ID must be a UUID");
   if (getTicket) assert(/^[0-9a-f-]{36}$/i.test(getTicket), "GET_TICKET_ID must be a UUID");
@@ -100,7 +114,7 @@ function log(step, detail) {
 
     const served = await (await fetch(BASE)).text();
     assert(!served.includes("__CONSOLE_BOOTSTRAP__"), "bootstrap placeholder replaced");
-    assert(!served.includes(submitKey) && !served.includes(approverKey), "API keys never embedded in served HTML");
+    assert(!served.includes(submitKey) && !served.includes(approverToken), "API keys never embedded in served HTML");
     log("cases", "20 rows, report " + reportName + ", service dropdown, no embedded keys");
     await page.screenshot({ path: path.join(SHOTS, "01-cases-desktop.png"), fullPage: true, animations: "disabled" });
 
@@ -154,18 +168,17 @@ function log(step, detail) {
     log("step", "save keys for the tab");
     await page.locator("#keys-toggle").click();
     await page.locator("#key-submitter").fill(submitKey);
-    await page.locator("#key-approver").fill(approverKey);
-    await page.locator("#actor-id").fill(approverName);
+    await page.locator("#key-approver").fill(approverToken);
+    assert((await page.locator("#actor-id").count()) === 0, "no asserted actor-id input");
     await page.locator("#keys-save").click();
     assert((await page.locator("#keys-state").textContent()).includes("Saved for this tab."), "keys saved message");
     const storedLengths = await page.evaluate(() => [
       sessionStorage.getItem("console.submitter") || "",
-      sessionStorage.getItem("console.approver") || "",
-      sessionStorage.getItem("console.actor") || ""
+      sessionStorage.getItem("console.approver") || ""
     ].map((v) => v.length));
-    assert(storedLengths[0] === submitKey.length && storedLengths[1] === approverKey.length && storedLengths[2] === approverName.length,
-      "keys and approver name in sessionStorage only");
-    assert((await page.evaluate(() => sessionStorage.getItem("console.actor"))) === approverName, "approver name stored");
+    assert(storedLengths[0] === submitKey.length && storedLengths[1] === approverToken.length,
+      "keys stored in sessionStorage only");
+    assert((await page.evaluate(() => sessionStorage.getItem("console.actor"))) === null, "no actor stored in sessionStorage");
     await page.locator("#keys-close").click();
     await page.locator("#keys-panel").waitFor({ state: "hidden" });
     assert((await page.locator("#keys-toggle").getAttribute("aria-expanded")) === "false", "keys panel collapsed via Close");
@@ -199,6 +212,16 @@ function log(step, detail) {
     const queueText = await page.locator("#pending-queue").textContent();
     assert(queueText.includes("PENDING_APPROVAL") || queueText.includes("No tickets are waiting"),
       "queue shows pending tickets or empty state");
+    assert(await page.locator("#queue-reason").isVisible(), "queue reason filter visible");
+    assert(await page.locator("#queue-sort").isVisible(), "queue sort control visible");
+    assert(await page.locator("#queue-min-age").isVisible(), "queue min-age control visible");
+    await page.selectOption("#queue-sort", "severity");
+    await page.locator("#queue-min-age").fill("0");
+    await page.locator("#queue-refresh").click();
+    await page.waitForFunction(() => {
+      const host = document.getElementById("pending-queue");
+      return host && !/Loading pending approvals/.test(host.textContent);
+    }, null, { timeout: 10000 });
     if (approveTicket) {
       const listed = await page.locator('#pending-queue [data-id="' + approveTicket + '"]').count();
       log("queue", listed ? "approve ticket is listed in pending queue" : "approve ticket outside first 50; open-by-ID fallback will be used");
@@ -269,8 +292,15 @@ function log(step, detail) {
         "ticket is PENDING_APPROVAL before approve");
       assert(await page.locator('#inspector [data-action="approve"]').isVisible(), "Approve button visible");
       assert(await page.locator('#inspector [data-action="reject-open"]').isVisible(), "Reject button visible");
+      assert(await page.locator("#review-attestation").isVisible(), "review attestation checkbox visible");
       await page.screenshot({ path: path.join(SHOTS, "05-inspector-pending.png"), fullPage: true, animations: "disabled" });
       const beforeEvents = await page.locator("#inspector .timeline .ev").count();
+      await page.locator('#inspector [data-action="approve"]').click();
+      const attestGuard = await page.locator("#approve-msg").textContent();
+      assert(attestGuard.includes("Confirm you reviewed"), "approve blocked without attestation");
+      assert((await page.locator("#inspector .insp-head .badge").first().textContent()).trim() === "PENDING_APPROVAL",
+        "ticket stays PENDING_APPROVAL without attestation");
+      await page.locator("#review-attestation").check();
       await page.locator('#inspector [data-action="approve"]').click();
       await page.waitForFunction(() => {
         const badge = document.querySelector("#inspector .insp-head .badge");

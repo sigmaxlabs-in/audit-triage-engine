@@ -1,0 +1,50 @@
+[step] load console
+[cases] 20 rows, report run_report_10.md, service dropdown, no embedded keys
+[step] open recorded case in inspector
+[step] API tester: health + metrics + seven endpoints listed
+[api tester] health 200, metrics 200 with triage metrics
+[step] missing key warning is shown once
+[step] save keys for the tab
+[keys] stored in sessionStorage; Close button and Escape dismiss panel
+[step] API tester list endpoint
+[api tester] GET /v1/tickets?status=PENDING_APPROVAL returned 200
+[step] pending approvals queue loads
+[queue] approve ticket is listed in pending queue
+[step] live submit from composer (waits for worker, up to ~195 s)
+[live submit] Ticket 8adfe941-35e3-40b7-8c2d-7d24ed573edc routed to AUTO_APPROVED in 6 s.
+[step] open PENDING_APPROVAL ticket from queue and approve in one click
+[queue] opened ticket from pending queue row
+[approve] PENDING_APPROVAL -> EXECUTED, audit events +1, queue refreshed
+[step] download audit JSON
+[export] ticket-648ff30b-4a4c-464e-b6af-274da49b4f0c.json includes ticket + 6 audit events
+[step] load second PENDING_APPROVAL ticket and reject with required reason
+[reject] PENDING_APPROVAL -> REJECTED with audited reason, empty reason blocked
+[step] API tester GET ticket
+[api tester] GET /v1/tickets/{id} returned 200
+[step] mobile layout check
+[mobile] 390x844: no page-level horizontal overflow
+
+SUMMARY {
+  "url": "http://localhost:8000/console",
+  "liveSubmitRequested": true,
+  "liveSubmit": "routed",
+  "approveTicketId": "648ff30b-4a4c-464e-b6af-274da49b4f0c",
+  "rejectTicketId": "93d59e1e-26c1-4c8d-b268-9e504a06eff3",
+  "getTicketId": null,
+  "reportName": "run_report_10.md",
+  "liveTicketId": "8adfe941-35e3-40b7-8c2d-7d24ed573edc",
+  "liveStatusText": "Ticket 8adfe941-35e3-40b7-8c2d-7d24ed573edc routed to AUTO_APPROVED in 6 s.",
+  "approved": true,
+  "approveEventsAdded": 1,
+  "auditExport": {
+    "file": "ticket-648ff30b-4a4c-464e-b6af-274da49b4f0c.json",
+    "auditEvents": 6
+  },
+  "rejected": true,
+  "mobile": {
+    "casesOverflow": false,
+    "apiOverflow": false
+  },
+  "pageErrors": [],
+  "ok": true
+}

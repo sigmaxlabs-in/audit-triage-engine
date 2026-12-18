@@ -2,11 +2,11 @@
 
 Open `http://localhost:8000/console` while the stack is running. It is one static HTML page served by FastAPI (`GET /console`, hidden from OpenAPI) with three tabs:
 
-- **Cases** — all 20 golden cases grouped by category, the newest `evals/run_report_*.md` outcome column, a compact gate summary, and a ticket composer with a service-name dropdown (10 canonical services) and suggestion chips.
+- **Cases** — all 20 golden cases grouped by category, the newest `evals/run_report_*.md` outcome column, a compact gate summary, and a ticket composer with a service-name dropdown (10 canonical services) and suggestion chips. Six services are allowlisted for auto-approval; the other four remain submittable and route to `PENDING_APPROVAL` with an audited scope reason.
 - **API tester** — all seven HTTP endpoints with working examples (including `GET /v1/tickets?status=PENDING_APPROVAL&limit=50`), an editable path, and timing/formatting for the response.
-- **Inspector** — a **Pending approvals** panel with **Refresh** (queue rows open the ticket), the selected case/ticket's decision, **Evidence used** (SOP matches/snippets + duplicate/SLA counts, with a clear fallback for old tickets), cited SOPs, safety fields (`pii_masked`, `context_injection` shown as "Injection signals in context", `sop_version`, `in_scope`), audit timeline, raw JSON toggle, "Open ticket by ID", "Use in API tester", **Download audit JSON** (ticket + audit trail from `GET /v1/tickets/{id}`), and one-click **Approve** / **Reject** for `PENDING_APPROVAL`.
+- **Inspector** — a **Pending approvals** panel with **Refresh**, **reason** filter, **sort** (`newest|oldest|severity`), and **min age** controls (queue rows open the ticket; routing reason and age are shown), the selected case/ticket's decision, **Evidence used** (SOP matches/snippets + duplicate/SLA counts, with a clear fallback for old tickets), cited SOPs, safety fields (`pii_masked`, `context_injection` shown as "Injection signals in context", `sop_version`, `in_scope`), audit timeline, raw JSON toggle, "Open ticket by ID", "Use in API tester", **Download audit JSON** (ticket + audit trail from `GET /v1/tickets/{id}`), and one-click **Approve** / **Reject** for `PENDING_APPROVAL`.
 
-API keys and the **Approver name** are typed into the **API keys** panel and kept in `sessionStorage` only. Approve/reject sends the name as `X-Actor-Id`; the audit actor is `approver:<name>` (asserted traceability, not SSO). The panel has an explicit **Close** button, and **Esc** also dismisses it and returns focus to the API keys button. Keys are never embedded in the served HTML, and every action goes through the existing authenticated endpoints (`/docs`, curl, and SQL remain the reference methods).
+The submitter key and a per-user approver token from `APPROVER_TOKENS` (`Name:token,...`) are typed into the **API keys** panel and kept in `sessionStorage` only. The server resolves the approver token to the configured actor name (`actor=approver:<name>`); there is no caller-asserted actor header. Approve is gated by a mandatory **"I reviewed the evidence and cited SOPs"** checkbox and sends `reviewed_evidence: true`; reject requires a non-empty reason. These are deliberate attestations and static bearer credentials, not SSO/MFA/e-signatures. The panel has an explicit **Close** button, and **Esc** also dismisses it and returns focus to the API keys button. Keys are never embedded in the served HTML, and every action goes through the existing authenticated endpoints (`/docs`, curl, and SQL remain the reference methods).
 
 `/console` itself is an unauthenticated local demo page: it serves only the synthetic golden cases and the latest run report already in this repo, but do not expose it to the internet without an access gate.
 
@@ -21,17 +21,17 @@ API keys and the **Approver name** are typed into the **API keys** panel and kep
 
 ## Verification
 
-- Offline checker: `docker compose run --rm --no-deps -T api python scripts/check_triage.py` → **18/18 groups pass**. Group 17 checks route registration, data injection without keys, all seven endpoints/tabs/no external assets, queue/actor/evidence/export controls, report parser, service dropdown options, and keys Close/Escape. Group 18 checks the read-only `mcp_ro` / `MCP_DATABASE_URL` wiring.
-- Playwright (test-time only): `node scripts/test_console.cjs` with Playwright resolvable (`NODE_PATH` or local install), `CHROME_PATH` or `/usr/bin/google-chrome`, and `.env` keys. Optional env: `APPROVE_TICKET_ID`, `REJECT_TICKET_ID` (existing `PENDING_APPROVAL` UUIDs; the test transitions them through the API), `APPROVER_NAME` (default `Playwright Approver`), `LIVE_SUBMIT=0`, `CONSOLE_URL`.
-- Final run log: [`test-run.log`](test-run.log). Measured:
+- Offline checker: `docker compose run --rm --no-deps -T api python scripts/check_triage.py` → **20/20 groups pass**. Group 17 checks route registration, data injection without keys, all seven endpoints/tabs/no external assets, queue/attestation/evidence/export controls, report parser, service dropdown options, and keys Close/Escape, and asserts stale actor-header artifacts are absent. Group 18 checks the read-only `mcp_ro` / `MCP_DATABASE_URL` wiring; Groups 19–20 cover deterministic scope policy and worker heartbeat/Prometheus alert wiring.
+- Playwright (test-time only): `node scripts/test_console.cjs` with Playwright resolvable (`NODE_PATH` or local install), `CHROME_PATH` or `/usr/bin/google-chrome`, and `.env` keys. Optional env: `APPROVE_TICKET_ID`, `REJECT_TICKET_ID` (existing `PENDING_APPROVAL` UUIDs; the test transitions them through the API), `APPROVER_NAME` (selects a named entry from `APPROVER_TOKENS`; default first entry), `APPROVER_TOKEN` (override), `LIVE_SUBMIT=0`, `CONSOLE_URL`.
+- Final run log: [`test-run.log`](test-run.log) (prior R1 log preserved at [`test-run-r1.log`](test-run-r1.log)). Measured:
   - loaded 20 golden rows / 4 groups, summary from `run_report_10.md` (20/20 schema; 4/4 injection; 20/20 HITL; 16/16 citation), service dropdown with 10 canonical options, no embedded keys;
-  - keys and approver name saved to `sessionStorage`; Close button and Escape both dismiss the panel and return focus;
-  - seven endpoints listed; `/health` 200, `/metrics` 200 with `triage_duration_seconds`; API tester `GET /v1/tickets?status=PENDING_APPROVAL&limit=50` returned 200;
-  - pending approvals queue loaded and listed the approve ticket; queue row opened it in the Inspector;
-  - live composer submit `8adfe941-35e3-40b7-8c2d-7d24ed573edc` routed to `AUTO_APPROVED` in 6 s and showed **Evidence used** (3 SOP matches, no tool errors, bounded duplicate/SLA counts);
-  - one-click approve `648ff30b-4a4c-464e-b6af-274da49b4f0c`: `PENDING_APPROVAL → EXECUTED`, audit events +1, actor `approver:Playwright Approver`, queue refreshed;
-  - reject `93d59e1e-26c1-4c8d-b268-9e504a06eff3`: empty reason blocked, reason submitted, `PENDING_APPROVAL → REJECTED` audited, actor `approver:Playwright Approver`;
-  - audit JSON download `ticket-648ff30b-4a4c-464e-b6af-274da49b4f0c.json` parsed with ticket + 6 audit events;
+  - submitter key and approver token saved to `sessionStorage`; no actor-id field/storage; Close button and Escape both dismiss the panel and return focus;
+  - seven endpoints listed; `/health` 200 with worker status, `/metrics` 200 with `triage_duration_seconds`; API tester `GET /v1/tickets?status=PENDING_APPROVAL&limit=50` returned 200;
+  - pending approvals queue loaded, reason/sort/min-age controls visible and usable, listed the approve ticket; queue row opened it in the Inspector;
+  - live composer submit `1cef4647-d81e-42e4-a543-7d6f69ae6a93` routed to `AUTO_APPROVED` in 6 s and showed **Evidence used** (3 SOP matches, no tool errors, bounded duplicate/SLA counts);
+  - approve without attestation blocked with the ticket still `PENDING_APPROVAL`; after checking the attestation box, `8fe8b322-ec99-403b-b6f8-6dae24229afc`: `PENDING_APPROVAL → EXECUTED`, audit events +1, actor `approver:Priya`, `review_attestation.reviewed_evidence=true`, queue refreshed;
+  - reject `049b3b2f-b341-4159-8bf0-079233110d7e`: empty reason blocked, reason submitted, `PENDING_APPROVAL → REJECTED` audited, actor `approver:Priya`;
+  - audit JSON download `ticket-8fe8b322-ec99-403b-b6f8-6dae24229afc.json` parsed with ticket + 6 audit events;
   - `GET /v1/tickets/{id}` 200 in the API tester;
   - mobile 390×844: no page-level horizontal overflow on Cases or API tester;
   - 0 console/page errors.

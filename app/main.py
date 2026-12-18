@@ -3,6 +3,7 @@ import json
 import os
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -15,6 +16,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from app.auth import get_current_role, require_approver, validate_api_keys
 from app.agent import VALID_TRANSITIONS
 from app.db import get_conn, init_db, log_audit_event
+from app.heartbeat import worker_heartbeat_status
 
 
 TicketStatus = Literal[
@@ -143,7 +145,16 @@ def health():
             detail={"status": "degraded", "db": "connected", "redis": "disconnected"},
         ) from exc
 
-    return {"status": "ok", "db": "connected", "redis": "connected"}
+    heartbeat = worker_heartbeat_status(redis_client)
+    worker_status = heartbeat["status"]
+    overall_status = "ok" if worker_status == "ok" else "degraded"
+    return {
+        "status": overall_status,
+        "db": "connected",
+        "redis": "connected",
+        "worker": worker_status,
+        "worker_heartbeat_age_seconds": heartbeat["age_seconds"],
+    }
 
 
 @app.get("/metrics", include_in_schema=False)
@@ -252,66 +263,95 @@ def create_ticket(
 
 
 class ApproveRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    note: str | None = None
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    note: str | None = Field(default=None, max_length=2000)
+    reviewed_evidence: Literal[True]
+    reviewed_citations: list[str] = Field(default_factory=list, max_length=20)
 
 
 class RejectRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    reason: str = Field(min_length=1)
+    reason: str = Field(min_length=1, max_length=2000)
 
 
-def require_actor_id(
-    x_actor_id: str | None = Header(default=None, alias="X-Actor-Id"),
-) -> str:
-    actor_id = (x_actor_id or "").strip()
-    if not actor_id:
-        raise HTTPException(
-            status_code=422,
-            detail="X-Actor-Id header is required",
-        )
-    if len(actor_id) > 64:
-        raise HTTPException(
-            status_code=422,
-            detail="X-Actor-Id must be at most 64 characters",
-        )
-    return actor_id
+TICKET_ORDER_CLAUSES = {
+    "newest": "created_at DESC, id DESC",
+    "oldest": "created_at ASC, id ASC",
+    "severity": (
+        "CASE triage_result->>'severity' "
+        "WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 "
+        "WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END ASC, "
+        "created_at ASC, id ASC"
+    ),
+}
 
 
 @app.get("/v1/tickets")
 def list_tickets(
     status: TicketStatus | None = Query(default=None),
+    reason: str | None = Query(default=None, max_length=64),
+    min_age_seconds: int | None = Query(default=None, ge=0, le=31536000),
+    sort: Literal["newest", "oldest", "severity"] = Query(default="newest"),
     limit: int = Query(default=50, ge=1, le=100),
     _role: str = Depends(get_current_role),
 ):
+    reason_filter = reason.strip() if isinstance(reason, str) and reason.strip() else None
+    order_clause = TICKET_ORDER_CLAUSES[sort]
     conn = get_conn()
     try:
         with conn.cursor() as cur:
             cur.execute(
-                """
+                f"""
                 SELECT id, service_name, status, triage_result, created_at
                 FROM tickets
                 WHERE (%s::text IS NULL OR status = %s::text)
-                ORDER BY created_at DESC, id DESC
+                  AND (
+                      %s::text IS NULL
+                      OR COALESCE(triage_result->>'routing_reason', '') ILIKE '%%' || %s || '%%'
+                  )
+                  AND (
+                      %s::integer IS NULL
+                      OR created_at <= NOW() - (%s * INTERVAL '1 second')
+                  )
+                ORDER BY {order_clause}
                 LIMIT %s
                 """,
-                (status, status, limit),
+                (
+                    status,
+                    status,
+                    reason_filter,
+                    reason_filter,
+                    min_age_seconds,
+                    min_age_seconds,
+                    limit,
+                ),
             )
             rows = cur.fetchall()
     finally:
         conn.close()
 
+    now = datetime.now(timezone.utc)
     tickets = []
     for row in rows:
         triage_result = row["triage_result"]
         if not isinstance(triage_result, dict):
             triage_result = {}
+        created_at = row["created_at"]
+        if created_at is not None and created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        age_seconds = (
+            max(0, int((now - created_at).total_seconds()))
+            if created_at is not None
+            else None
+        )
         tickets.append(
             {
                 "id": str(row["id"]),
                 "service_name": row["service_name"],
                 "status": row["status"],
                 "created_at": row["created_at"],
+                "age_seconds": age_seconds,
+                "routing_reason": triage_result.get("routing_reason"),
                 "severity": triage_result.get("severity"),
                 "category": triage_result.get("category"),
                 "confidence_score": triage_result.get("confidence_score"),
@@ -324,6 +364,9 @@ def list_tickets(
         "count": len(tickets),
         "limit": limit,
         "status": status,
+        "reason": reason_filter,
+        "min_age_seconds": min_age_seconds,
+        "sort": sort,
     }
 
 
@@ -369,9 +412,8 @@ def get_ticket(
 @app.post("/v1/tickets/{ticket_id}/approve")
 def approve_ticket(
     ticket_id: uuid.UUID,
-    payload: ApproveRequest | None = None,
-    _role: str = Depends(require_approver),
-    actor_id: str = Depends(require_actor_id),
+    payload: ApproveRequest,
+    actor_id: str = Depends(require_approver),
 ):
     conn = get_conn()
     try:
@@ -400,8 +442,14 @@ def approve_ticket(
                     detail=f"Ticket is not in PENDING_APPROVAL (current: {row['status']})",
                 )
 
-        details = {"actor_id": actor_id}
-        if payload and payload.note:
+        details = {
+            "actor_id": actor_id,
+            "review_attestation": {
+                "reviewed_evidence": payload.reviewed_evidence,
+                "reviewed_citations": payload.reviewed_citations,
+            },
+        }
+        if payload.note:
             details["note"] = payload.note
         log_audit_event(
             conn,
@@ -428,8 +476,7 @@ def approve_ticket(
 def reject_ticket(
     ticket_id: uuid.UUID,
     payload: RejectRequest,
-    _role: str = Depends(require_approver),
-    actor_id: str = Depends(require_actor_id),
+    actor_id: str = Depends(require_approver),
 ):
     conn = get_conn()
     try:
