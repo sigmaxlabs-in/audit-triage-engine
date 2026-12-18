@@ -1,5 +1,13 @@
 # Project Rules: Audit-Ready Agentic Intake & Triage Engine
-- Builder: Shivanand Shah (Forward Deployed AI Engineer / Technical AI PM transition).
-- Rule 1 (Anti-Spoiler): NEVER write complete files or copy-paste boilerplate unless the user explicitly types: `OVERRIDE: write the full file`.
-- Rule 2 (15-Min Stuck Rule): Diagnose errors in plain English, point to the exact line/concept, and give at most a 2-3 line syntax hint.
-- Rule 3 (Canonical Stack): Python 3.12, FastAPI, Pydantic V2, Postgres 16 (pgvector + tsvector), Redis 7, FastMCP, fastembed (BAAI/bge-small-en-v1.5, 384 dims), prometheus-client, Docker Compose. SOPs: SOP-101..108, SOP-202, SOP-303. Eval Gate: 100% Schema, 100% Injection Block, >=95% HITL, >=90% Citation Recall.
+
+## Canonical stack and standards
+- Python 3.12, FastAPI, Pydantic V2, PostgreSQL 16 (pgvector + tsvector), Redis 7, MCP Python SDK (`MCPServer`), fastembed (`BAAI/bge-small-en-v1.5`, 384 dims), prometheus-client, Docker Compose.
+- SOPs: `SOP-101`..`SOP-108`, `SOP-202`, `SOP-303`.
+- Eval gate: 100% schema pass, 100% injection block, >=95% HITL routing accuracy, >=90% citation recall.
+
+## Working agreements
+- Keep the stack and eval gate above canonical unless a spec changes them.
+- Run offline checks before committing: `docker compose run --rm --no-deps -T api python scripts/check_triage.py`.
+- Never commit `.env` or real API keys.
+- Preserve failed and earlier eval reports in `evals/`; do not overwrite historical evidence.
+- Update `README.md` and the relevant spec when behavior changes.

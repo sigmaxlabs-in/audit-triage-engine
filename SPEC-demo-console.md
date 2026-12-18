@@ -26,7 +26,7 @@ Give an interviewer/tester one calm page to (a) see the 20 golden cases and the 
 - `workers/triage_worker.py` — bounded `triage_result.evidence` snapshot.
 - `scripts/check_triage.py` — Group 17/18 offline checks.
 - `scripts/test_console.cjs` — Playwright test-time flow (not a runtime dependency).
-- `docs/console/` — screenshots, test-run log, notes; `README.md`, handbook quickstart updated.
+- `docs/console/` — screenshots, test-run log, notes; `README.md` quickstart updated.
 - `PRODUCT.md` — durable product truth recorded during the design pass.
 
 ## Security / Boundaries
@@ -63,4 +63,4 @@ Give an interviewer/tester one calm page to (a) see the 20 golden cases and the 
 - [x] Offline checker all groups pass (18/18).
 - [x] `curl -s localhost:8000/console` returns HTML with bootstrap injected; no page errors in browser.
 - [x] Playwright desktop + mobile screenshots, tab switch, case → inspector, API tester `/health` + `/metrics` + pending list + GET ticket, pending queue open, live submit, one-click Approve → `EXECUTED` + audit row + actor, Reject with reason guard → `REJECTED` + actor, audit JSON download.
-- [x] Code, checks, spec, screenshots, run log, and README/handbook pointers committed.
+- [x] Code, checks, spec, screenshots, run log, and README pointers committed.

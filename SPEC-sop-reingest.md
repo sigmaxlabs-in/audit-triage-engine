@@ -49,8 +49,6 @@ Offline checker:     docker compose run --rm --no-deps -T api python scripts/che
 - `scripts/reingest_sops.py` — thin CLI wrapping `ingest_sops` / `--check`; argparse, JSON line to stdout, exit codes 0/1/2. The automation contract: a future watcher, cron container, or CI job only needs to call this script and inspect exit code + JSON.
 - `workers/triage_worker.py` — stamp `triage_data["sop_version"]` where triage data is persisted, not inside `triage_and_route` (keeps existing offline worker tests DB-free).
 - `scripts/test_rag.py` — live checks listed in criterion 7.
-- `docs/handbook/Handbook_Part2A_Days1_to_14_PlainEnglish.md` — Day 8/9 ingest lesson gains an "Updating SOPs later" paragraph (stale delete, version row, CLI, automation seam).
-- `docs/handbook/Handbook_Part3_PlainEnglish_Playbook_Certs.md` — run steps mention the script + `--check`.
 - `README.md` — Run locally step 3, Decisions bullet, and a short "Future triggers (not implemented): watcher / cron / CI call `scripts/reingest_sops.py`; safe because idempotent + advisory-locked" note.
 
 ## Automation contract (accommodation only — no scheduler built)
