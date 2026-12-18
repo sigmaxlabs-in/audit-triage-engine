@@ -8,3 +8,4 @@ mcp
 prometheus-client
 httpx
 fastembed
+python-jose[cryptography]

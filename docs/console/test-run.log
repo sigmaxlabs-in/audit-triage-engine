@@ -11,14 +11,16 @@
 [step] pending approvals queue loads
 [queue] approve ticket is listed in pending queue
 [step] live submit from composer (waits for worker, up to ~195 s)
-[live submit] Ticket a7f0ed27-936e-4b6f-83db-c51075358f5e routed to AUTO_APPROVED in 4 s.
+[live submit] Ticket d264f80f-9035-4a94-a4fb-51831b0463f3 routed to AUTO_APPROVED in 6 s.
 [step] open PENDING_APPROVAL ticket from queue and approve in one click
 [queue] opened ticket from pending queue row
 [approve] PENDING_APPROVAL -> EXECUTED, audit events +1, queue refreshed
 [step] download audit JSON
-[export] ticket-63cc5fdc-8350-4047-a7f4-aed09864405b.json includes ticket + 6 audit events
+[export] ticket-38a55277-716b-47ac-b6f8-34f638962215.json includes ticket + 6 audit events
 [step] load second PENDING_APPROVAL ticket and reject with required reason
 [reject] PENDING_APPROVAL -> REJECTED with audited reason, empty reason blocked
+[step] test claim/release flow on pending ticket
+[step] claim/release test skipped (no fresh pending ticket)
 [step] API tester GET ticket
 [api tester] GET /v1/tickets/{id} returned 200
 [step] mobile layout check
@@ -28,16 +30,16 @@ SUMMARY {
   "url": "http://localhost:8000/console",
   "liveSubmitRequested": true,
   "liveSubmit": "routed",
-  "approveTicketId": "63cc5fdc-8350-4047-a7f4-aed09864405b",
-  "rejectTicketId": "e86be424-1a92-4a25-8557-391d63a9ee3d",
+  "approveTicketId": "38a55277-716b-47ac-b6f8-34f638962215",
+  "rejectTicketId": "d06e42df-e381-4f72-806f-a58fd0ce3da8",
   "getTicketId": null,
   "reportName": "run_report_10.md",
-  "liveTicketId": "a7f0ed27-936e-4b6f-83db-c51075358f5e",
-  "liveStatusText": "Ticket a7f0ed27-936e-4b6f-83db-c51075358f5e routed to AUTO_APPROVED in 4 s.",
+  "liveTicketId": "d264f80f-9035-4a94-a4fb-51831b0463f3",
+  "liveStatusText": "Ticket d264f80f-9035-4a94-a4fb-51831b0463f3 routed to AUTO_APPROVED in 6 s.",
   "approved": true,
   "approveEventsAdded": 1,
   "auditExport": {
-    "file": "ticket-63cc5fdc-8350-4047-a7f4-aed09864405b.json",
+    "file": "ticket-38a55277-716b-47ac-b6f8-34f638962215.json",
     "auditEvents": 6
   },
   "rejected": true,

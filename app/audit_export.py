@@ -18,10 +18,15 @@ from app.db import get_conn
 
 
 # Configuration
+ENV = os.getenv("ENV", "dev").strip()
 AUDIT_SIGNING_KEY = os.getenv("AUDIT_SIGNING_KEY", "").strip()
 AUDIT_RETENTION_DAYS = int(os.getenv("AUDIT_RETENTION_DAYS", "2555"))  # 7 years default
 AUDIT_WORM_DIR = Path(os.getenv("AUDIT_WORM_DIR", "/var/lib/audit-worm")).resolve()
 AUDIT_WORM_ENABLED = os.getenv("AUDIT_WORM_ENABLED", "false").lower() == "true"
+
+# In production, signing key is required
+if ENV == "prod" and not AUDIT_SIGNING_KEY:
+    raise RuntimeError("AUDIT_SIGNING_KEY is required in production (ENV=prod)")
 
 # Ensure WORM directory exists
 if AUDIT_WORM_ENABLED:
@@ -135,9 +140,20 @@ class AuditExporter:
         finally:
             conn.close()
 
-        # Convert to serializable dicts
-        ticket_dict = dict(ticket)
-        audit_events_list = [dict(e) for e in audit_events]
+        # Convert to serializable dicts (handle datetime and UUID serialization)
+        def _serialize_row(row: dict) -> dict:
+            result = {}
+            for k, v in row.items():
+                if hasattr(v, 'isoformat'):
+                    result[k] = v.isoformat()
+                elif hasattr(v, 'hex'):  # UUID
+                    result[k] = str(v)
+                else:
+                    result[k] = v
+            return result
+        
+        ticket_dict = _serialize_row(dict(ticket))
+        audit_events_list = [_serialize_row(dict(e)) for e in audit_events]
 
         exported_at = time.time()
 

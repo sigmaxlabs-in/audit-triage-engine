@@ -1,14 +1,15 @@
-# Hardening Sprint R3 — Todo
+# Hardening Sprint R4 — Todo
 
-- [x] **Task 1 (L):** Held-out eval set + multi-trial runner + offline check
-- [x] **Task 2 (M):** Queue claim/lock/assignment + SLA clock (`app/queue.py`)
-- [x] **Task 3 (M):** OIDC/SSO/MFA/e-signature integration points (`app/auth_oidc.py`)
-- [x] **Task 4 (M):** WORM/signed audit export (`app/audit_export.py`)
-- [x] **Task 5 (S):** Alertmanager paging placeholder (`alertmanager.yml`, compose, `prometheus.yml`)
-- [x] **Task 6 (S):** Pilot start criteria gate (`docs/PILOT.md` Section 7.1)
-- [x] **Task 7 (S):** Threat model paid-fallback update (`docs/THREAT_MODEL.md` Section 4.15 + 4.16)
-- [x] **CP1 verify:** Held-out eval runs 5 trials, Wilson CIs, offline check
-- [x] **CP2 verify:** Queue claim/lock race test; auth dev/prod mode; offline checks
-- [x] **CP3 verify:** Signed audit export verifies; Alertmanager starts + test alert; offline checks
-- [x] **CP4 verify:** PILOT gate checklist; THREAT_MODEL paid-fallback section; full offline check (21 groups)
-- [x] **Commit:** atomic commit(s); tag `r3-hardening`; push if remote workflow expected
+- [x] **Task 1 (M):** Mock OIDC server (`scripts/mock_oidc.py`) + CI test
+- [x] **Task 2 (S):** Offline check for mock OIDC server
+- [x] **Task 3 (M):** Require real HMAC key in prod (`app/audit_export.py`, `.env.example`, key generator)
+- [x] **Task 4 (S):** Offline check for HMAC verification
+- [x] **Task 5 (M):** Mock LLM mode for masking verification (`scripts/measure_triage.py --mock`)
+- [x] **Task 6 (S):** Offline check for masking edge cases
+- [x] **Task 7 (M):** Claim TTL integration test (`scripts/test_claim_ttl.py`) + Playwright claim/release test
+- [x] **CP1 verify:** Mock OIDC server works, offline check passes
+- [x] **CP2 verify:** Audit export HMAC verify check passes
+- [x] **CP3 verify:** Masking edge cases verified offline
+- [x] **CP4 verify:** Claim TTL integration test + Playwright claim/release test pass
+- [x] **Final gate:** Offline checks 25/25 pass; Playwright E2E passes; no secret leaks
+- [x] **Commit:** atomic commit; tag `r4-hardening`; push

@@ -76,7 +76,7 @@ def claim_ticket(
     if not claimed:
         # Check who owns it
         current = redis_client.get(key)
-        current_approver = current.decode() if current else "unknown"
+        current_approver = current if current else "unknown"
         raise ValueError(f"Ticket {ticket_id} already claimed by {current_approver}")
     
     # Store SLA deadline

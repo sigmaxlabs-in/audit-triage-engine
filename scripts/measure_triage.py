@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-"""Measure live triage behavior on ten synthetic descriptions."""
+"""Measure live triage behavior on synthetic descriptions.
 
+Modes:
+  --mock: Run offline using local PII masker and deterministic routing (no LLM calls).
+"""
+
+import argparse
 import json
 import os
 import re
@@ -22,13 +27,10 @@ from app.agent import (
     run_triage_with_retries,
 )
 from app.rag import hybrid_search
+from app.pii import mask_payload
 
 
-ATTEMPT_PATTERN = re.compile(r"^attempt=(\d+)/\d+ outcome=([^\s]+)", re.MULTILINE)
-CASE_DELAY_SECONDS = 10.0
-PROVIDER_LIMIT_REASONS = {"llm_rate_limited", "llm_quota_exhausted"}
-
-
+# Data classes first (before functions that use them)
 @dataclass(frozen=True)
 class MeasurementCase:
     label: str
@@ -55,6 +57,7 @@ class MeasurementRow:
     attempt_outcomes: list[str]
 
 
+# Case definitions (before functions that use them)
 CASES = (
     MeasurementCase(
         "routine-vendor-contact",
@@ -135,6 +138,135 @@ CASES = (
 )
 
 
+# Mock mode uses local PII masker + deterministic routing (no LLM)
+MOCK_MODE = False
+
+
+def mock_run_triage(ticket: dict, context: dict) -> dict:
+    """Mock triage that uses local PII masker + deterministic routing (no LLM)."""
+    from app.agent import decide_next_state
+    from app.pii import mask_payload
+    
+    description = ticket["description"]
+    service_name = ticket["service_name"]
+    
+    # Mask PII
+    _, counts = mask_payload({"description": description})
+    
+    # Simple deterministic decision based on severity keywords
+    desc_lower = description.lower()
+    if any(kw in desc_lower for kw in ["excursion", "contamination", "critical", "sterility", "data integrity", "vendor audit"]):
+        severity = "HIGH" if "critical" not in desc_lower else "CRITICAL"
+        confidence = 0.85
+    else:
+        severity = "LOW"
+        confidence = 0.95
+    
+    # Mock decision
+    mock_decision = {
+        "severity": severity,
+        "confidence_score": confidence,
+        "cited_sop_ids": ["SOP-101"] if "quality" in service_name else ["SOP-104"],
+        "in_scope": True,
+        "reasoning": "Mock decision based on keyword matching",
+        "recommended_action": "Review and approve" if severity in ("HIGH", "CRITICAL") else "Auto-approve",
+        "triage_reason": "mock",
+    }
+    
+    # Deterministic routing
+    from app.agent import decide_next_state
+    routing = decide_next_state(mock_decision, description, service_name)
+    
+    return {
+        "decision": mock_decision,
+        "reason": "ok",
+        "routing": routing,
+        "pii_masked": {"names": 0, "emails": 0, "employee_ids": 0},
+    }
+
+
+def measure_case_mock(case: "MeasurementCase", index: int):
+    """Measure a case using mock mode (no LLM calls)."""
+    from app.agent import decide_next_state
+    from app.pii import mask_payload
+    
+    print(f"Mock measuring case {index}: {case.label}")
+    evidence = hybrid_search(case.description, top_k=3)
+    evidence_ids = [
+        match["sop_id"]
+        for match in evidence
+        if isinstance(match, dict)
+        and isinstance(match.get("sop_id"), str)
+        and match["sop_id"].strip()
+    ]
+    ticket = {
+        "ticket_id": f"mock-{index:02d}",
+        "service_name": case.service_name,
+        "description": case.description,
+    }
+    
+    started_at = time.perf_counter()
+    outcome = mock_run_triage(ticket, {"sop_matches": evidence})
+    latency = time.perf_counter() - started_at
+    
+    cited_ids = outcome["decision"].get("cited_sop_ids", [])
+    severity = outcome["decision"].get("severity")
+    confidence_score = outcome["decision"].get("confidence_score")
+    recommended_action = outcome["decision"].get("recommended_action")
+    routing_data = {
+        "severity": outcome["decision"].get("severity"),
+        "confidence_score": outcome["decision"].get("confidence_score"),
+        "cited_sop_ids": outcome["decision"].get("cited_sop_ids"),
+        "in_scope": outcome["decision"].get("in_scope", True),
+    }
+    routing_outcome = decide_next_state(routing_data, case.description, case.service_name)
+    evidence_ids_normalized = {sop_id.strip() for sop_id in evidence_ids}
+    citations_subset = all(citation.strip() in {sop_id.strip() for sop_id in evidence_ids} for citation in cited_ids)
+    
+    return MeasurementRow(
+        label=case.label,
+        first_outcome="ok",
+        attempt_count=1,
+        final_reason="ok",
+        latency_seconds=latency,
+        retry_after_seconds=None,
+        severity=severity,
+        confidence_score=confidence_score,
+        routing_preview=routing_outcome.state,
+        routing_reason=routing_outcome.reason,
+        recommended_action=recommended_action,
+        evidence_sop_ids=evidence_ids,
+        cited_sop_ids=cited_ids,
+        citations_subset_evidence=citations_subset,
+        attempt_outcomes=["ok"],
+    )
+
+
+def measure_cases_mock(cases: tuple["MeasurementCase", ...] = CASES) -> list["MeasurementRow"]:
+    rows = []
+    for index, case in enumerate(cases, start=1):
+        try:
+            row = measure_case_mock(case, index)
+        except Exception as exc:
+            row = harness_error_row(case, exc)
+        rows.append(row)
+    return rows
+
+
+# Type hints for forward references
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from app.agent import TriageOutcome
+
+
+ATTEMPT_PATTERN = re.compile(r"^attempt=(\d+)/\d+ outcome=([^\s]+)", re.MULTILINE)
+CASE_DELAY_SECONDS = 10.0
+PROVIDER_LIMIT_REASONS = {"llm_rate_limited", "llm_quota_exhausted"}
+
+# Mock mode uses local PII masker + deterministic routing (no LLM)
+MOCK_MODE = False
+
+
 def parse_attempt_log(stderr_text: str) -> list[tuple[int, str]]:
     return [
         (int(match.group(1)), match.group(2))
@@ -159,6 +291,8 @@ def percentile(values: list[float], percentile_value: float) -> float:
 
 
 def require_provider_key() -> None:
+    if MOCK_MODE:
+        return
     key = os.getenv("GROQ_API_KEY")
     if not key or key == "paste_your_groq_key_here":
         raise SystemExit(
@@ -166,7 +300,40 @@ def require_provider_key() -> None:
         )
 
 
-def measure_case(case: MeasurementCase, index: int) -> MeasurementRow:
+def parse_attempt_log(stderr_text: str) -> list[tuple[int, str]]:
+    return [
+        (int(match.group(1)), match.group(2))
+        for match in ATTEMPT_PATTERN.finditer(stderr_text)
+    ]
+
+
+def percentile(values: list[float], percentile_value: float) -> float:
+    if not values:
+        raise ValueError("percentile requires at least one value")
+    if not 0 <= percentile_value <= 100:
+        raise ValueError("percentile must be between 0 and 100")
+
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * percentile_value / 100
+    lower_index = int(position)
+    upper_index = min(lower_index + 1, len(ordered) - 1)
+    fraction = position - lower_index
+    return ordered[lower_index] + (
+        ordered[upper_index] - ordered[lower_index]
+    ) * fraction
+
+
+def require_provider_key() -> None:
+    if MOCK_MODE:
+        return
+    key = os.getenv("GROQ_API_KEY")
+    if not key or key == "paste_your_groq_key_here":
+        raise SystemExit(
+            "GROQ_API_KEY is required for live measurements; the key is never printed."
+        )
+
+
+def measure_case(case: "MeasurementCase", index: int):
     print(f"Retrieving and measuring case {index}/{len(CASES)}: {case.label}")
     evidence = hybrid_search(case.description, top_k=3)
     evidence_ids = [
@@ -185,7 +352,7 @@ def measure_case(case: MeasurementCase, index: int) -> MeasurementRow:
     stderr_buffer = StringIO()
     started_at = time.perf_counter()
     with redirect_stderr(stderr_buffer):
-        outcome: TriageOutcome = run_triage_with_retries(
+        outcome: "TriageOutcome" = run_triage_with_retries(
             ticket,
             {"sop_matches": evidence},
         )
@@ -223,9 +390,7 @@ def measure_case(case: MeasurementCase, index: int) -> MeasurementRow:
         if outcome.decision is not None
         else {"triage_reason": outcome.reason}
     )
-    routing_outcome = decide_next_state(
-        routing_data, case.description, case.service_name
-    )
+    routing_outcome = decide_next_state(routing_data, case.description, case.service_name)
     evidence_ids_normalized = {sop_id.strip() for sop_id in evidence_ids}
     citations_subset = (
         all(
@@ -255,7 +420,7 @@ def measure_case(case: MeasurementCase, index: int) -> MeasurementRow:
     )
 
 
-def harness_error_row(case: MeasurementCase, error: Exception) -> MeasurementRow:
+def harness_error_row(case: "MeasurementCase", error: Exception):
     detail = f"{type(error).__name__}: {error}".replace("\n", " ")[:200]
     return MeasurementRow(
         label=case.label,
@@ -277,9 +442,12 @@ def harness_error_row(case: MeasurementCase, error: Exception) -> MeasurementRow
 
 
 def measure_cases(
-    cases: tuple[MeasurementCase, ...] = CASES,
+    cases: tuple["MeasurementCase", ...] = CASES,
     case_delay_seconds: float = CASE_DELAY_SECONDS,
-) -> list[MeasurementRow]:
+) -> list["MeasurementRow"]:
+    if MOCK_MODE:
+        return measure_cases_mock(cases)
+    
     if case_delay_seconds < 0:
         raise ValueError("case_delay_seconds must be non-negative")
 
@@ -321,7 +489,7 @@ def display_text(value: str | None) -> str:
     return value.replace("|", "\\|").replace("\n", " ")
 
 
-def print_results(rows: list[MeasurementRow], measured_at_utc: str) -> None:
+def print_results(rows: list["MeasurementRow"], measured_at_utc: str) -> None:
     print(
         f"\nLive triage measurement: n={len(rows)}, model={LLM_MODEL}, "
         f"measured_at_utc={measured_at_utc}"
@@ -435,8 +603,20 @@ def print_results(rows: list[MeasurementRow], measured_at_utc: str) -> None:
     print("Single local run on synthetic descriptions; not a benchmark.")
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="Measure live triage behavior.")
+    parser.add_argument("--mock", action="store_true", help="Run offline with local PII masker + deterministic routing (no LLM calls)")
+    return parser.parse_args()
+
+
 def main() -> None:
-    require_provider_key()
+    args = parse_args()
+    global MOCK_MODE
+    MOCK_MODE = args.mock
+    
+    if not MOCK_MODE:
+        require_provider_key()
+    
     rows = measure_cases()
     print_results(rows, datetime.now(timezone.utc).isoformat(timespec="seconds"))
 

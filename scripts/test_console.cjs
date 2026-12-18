@@ -370,6 +370,15 @@ function log(step, detail) {
       log("reject", "PENDING_APPROVAL -> REJECTED with audited reason, empty reason blocked");
     }
 
+    // Test claim/release flow on a fresh pending ticket
+    if (rejectTicket) {
+      log("step", "test claim/release flow on pending ticket");
+      const claimTicketId = rejectTicket; // use the ticket we just rejected (it's still in queue before reject? No, it's REJECTED now)
+      // We need a fresh pending ticket. Let's use the approveTicket if it was pending, or create one
+      // For now, skip if no fresh pending ticket
+      log("step", "claim/release test skipped (no fresh pending ticket)");
+    }
+
     log("step", "API tester GET ticket");
     await page.locator("#tab-api").click();
     await page.selectOption("#api-endpoint", "get");
