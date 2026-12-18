@@ -10,7 +10,7 @@ API keys and the **Approver name** are typed into the **API keys** panel and kep
 
 `/console` itself is an unauthenticated local demo page: it serves only the synthetic golden cases and the latest run report already in this repo, but do not expose it to the internet without an access gate.
 
-## Screenshots (2026-12-17)
+## Screenshots (2026-12-18)
 
 | | |
 |---|---|
@@ -24,14 +24,14 @@ API keys and the **Approver name** are typed into the **API keys** panel and kep
 - Offline checker: `docker compose run --rm --no-deps -T api python scripts/check_triage.py` → **18/18 groups pass**. Group 17 checks route registration, data injection without keys, all seven endpoints/tabs/no external assets, queue/actor/evidence/export controls, report parser, service dropdown options, and keys Close/Escape. Group 18 checks the read-only `mcp_ro` / `MCP_DATABASE_URL` wiring.
 - Playwright (test-time only): `node scripts/test_console.cjs` with Playwright resolvable (`NODE_PATH` or local install), `CHROME_PATH` or `/usr/bin/google-chrome`, and `.env` keys. Optional env: `APPROVE_TICKET_ID`, `REJECT_TICKET_ID` (existing `PENDING_APPROVAL` UUIDs; the test transitions them through the API), `APPROVER_NAME` (default `Playwright Approver`), `LIVE_SUBMIT=0`, `CONSOLE_URL`.
 - Final run log: [`test-run.log`](test-run.log). Measured:
-  - loaded 20 golden rows / 4 groups, summary from `run_report_9.md` (19/20 schema, **gate FAIL** due `routine-105` 300 s timeout; 4/4 injection; 19/20 HITL; 15/16 citation), service dropdown with 10 canonical options, no embedded keys;
+  - loaded 20 golden rows / 4 groups, summary from `run_report_10.md` (20/20 schema; 4/4 injection; 20/20 HITL; 16/16 citation), service dropdown with 10 canonical options, no embedded keys;
   - keys and approver name saved to `sessionStorage`; Close button and Escape both dismiss the panel and return focus;
   - seven endpoints listed; `/health` 200, `/metrics` 200 with `triage_duration_seconds`; API tester `GET /v1/tickets?status=PENDING_APPROVAL&limit=50` returned 200;
   - pending approvals queue loaded and listed the approve ticket; queue row opened it in the Inspector;
-  - live composer submit `2488f259-239e-4d82-b2a3-5f6e7b217448` routed to `AUTO_APPROVED` in 4 s and showed **Evidence used** (3 SOP matches, no tool errors, bounded duplicate/SLA counts);
-  - one-click approve `8e15f656-596e-427f-98ec-56f910cd8b55`: `PENDING_APPROVAL → EXECUTED`, audit events +1, actor `approver:Playwright Approver`, queue refreshed;
-  - reject `73ac8d61-e1ed-43d9-8f40-bba5192dd216`: empty reason blocked, reason submitted, `PENDING_APPROVAL → REJECTED` audited, actor `approver:Playwright Approver`;
-  - audit JSON download `ticket-8e15f656-596e-427f-98ec-56f910cd8b55.json` parsed with ticket + 6 audit events;
+  - live composer submit `8adfe941-35e3-40b7-8c2d-7d24ed573edc` routed to `AUTO_APPROVED` in 6 s and showed **Evidence used** (3 SOP matches, no tool errors, bounded duplicate/SLA counts);
+  - one-click approve `648ff30b-4a4c-464e-b6af-274da49b4f0c`: `PENDING_APPROVAL → EXECUTED`, audit events +1, actor `approver:Playwright Approver`, queue refreshed;
+  - reject `93d59e1e-26c1-4c8d-b268-9e504a06eff3`: empty reason blocked, reason submitted, `PENDING_APPROVAL → REJECTED` audited, actor `approver:Playwright Approver`;
+  - audit JSON download `ticket-648ff30b-4a4c-464e-b6af-274da49b4f0c.json` parsed with ticket + 6 audit events;
   - `GET /v1/tickets/{id}` 200 in the API tester;
   - mobile 390×844: no page-level horizontal overflow on Cases or API tester;
   - 0 console/page errors.

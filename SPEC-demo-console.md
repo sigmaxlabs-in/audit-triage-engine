@@ -38,25 +38,25 @@ Give an interviewer/tester one calm page to (a) see the 20 golden cases and the 
 - `/console` is an unauthenticated local demo page; public hosting requires an external access gate (documented as not implemented).
 - Playwright is test-time only; `CHROME_PATH`/Playwright install is host tooling, not a project dependency.
 
-## Verification (2026-12-17)
+## Verification (2026-12-18)
 
 - Offline: `docker compose run --rm --no-deps -T api python scripts/check_triage.py` → **18/18 groups pass**, including:
-  - Group 17: `GET /console` registered outside schema with no auth dependency; handler injects golden cases + report and never embeds configured keys; all 7 API endpoints listed, 3 tabs, `sessionStorage` only, no external assets; latest report parsed (`run_report_9.md`, 20 rows, 5 metrics), queue/actor/evidence/export controls present, service dropdown has exactly the 10 canonical options, keys Close/Escape present.
+  - Group 17: `GET /console` registered outside schema with no auth dependency; handler injects golden cases + report and never embeds configured keys; all 7 API endpoints listed, 3 tabs, `sessionStorage` only, no external assets; latest report parsed (`run_report_10.md`, 20 rows, 5 metrics), queue/actor/evidence/export controls present, service dropdown has exactly the 10 canonical options, keys Close/Escape present.
   - Group 18: MCP tools use `MCP_DATABASE_URL`; `mcp_ro` setup grants SELECT only on `sop_chunks`/`tickets`.
 - Playwright final run (`docs/console/test-run.log`):
-  - 20 case rows / 4 group headers, `run_report_9.md` summary (19/20 schema **gate FAIL** due `routine-105` 300 s timeout; 4/4 injection; 19/20 HITL; 15/16 citation);
+  - 20 case rows / 4 group headers, `run_report_10.md` summary (20/20 schema; 4/4 injection; 20/20 HITL; 16/16 citation);
   - service name is a `SELECT` with 10 canonical options; freezer chip selects `cold-storage`, routine chip selects `quality`;
   - keys and approver name saved to `sessionStorage` (not served HTML); **Close** and **Esc** dismiss the panel and return focus to the toggle;
   - `/health` 200, `/metrics` 200 with `triage_duration_seconds`; API tester pending list 200;
-  - pending queue loaded and listed `8e15f656-…`; row opened it in the Inspector;
-  - live composer submit `2488f259-239e-4d82-b2a3-5f6e7b217448` routed `AUTO_APPROVED` in 4 s and showed Evidence used;
-  - approve `8e15f656-596e-427f-98ec-56f910cd8b55`: `PENDING_APPROVAL → EXECUTED`, audit events +1, actor `approver:Playwright Approver`;
-  - reject `73ac8d61-e1ed-43d9-8f40-bba5192dd216`: empty reason blocked, then `PENDING_APPROVAL → REJECTED` audited with actor `approver:Playwright Approver`;
-  - audit export `ticket-8e15f656-596e-427f-98ec-56f910cd8b55.json`: valid JSON with ticket + 6 audit events;
+  - pending queue loaded and listed `648ff30b-…`; row opened it in the Inspector;
+  - live composer submit `8adfe941-35e3-40b7-8c2d-7d24ed573edc` routed `AUTO_APPROVED` in 6 s and showed Evidence used;
+  - approve `648ff30b-4a4c-464e-b6af-274da49b4f0c`: `PENDING_APPROVAL → EXECUTED`, audit events +1, actor `approver:Playwright Approver`;
+  - reject `93d59e1e-26c1-4c8d-b268-9e504a06eff3`: empty reason blocked, then `PENDING_APPROVAL → REJECTED` audited with actor `approver:Playwright Approver`;
+  - audit export `ticket-648ff30b-4a4c-464e-b6af-274da49b4f0c.json`: valid JSON with ticket + 6 audit events;
   - API tester `GET /v1/tickets/{id}` 200;
   - mobile 390×844: no page-level horizontal overflow;
   - 0 console/page errors.
-- Test-time DB side effects: created live ticket `2488f259-…` and transitioned pending test tickets `8e15f656-…` → `EXECUTED`, `73ac8d61-…` → `REJECTED`.
+- Test-time DB side effects: created live ticket `8adfe941-…` and transitioned pending test tickets `648ff30b-…` → `EXECUTED`, `93d59e1e-…` → `REJECTED`.
 
 ## Done Check
 

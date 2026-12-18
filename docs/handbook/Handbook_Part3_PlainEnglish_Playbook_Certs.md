@@ -84,15 +84,15 @@ The worker now gathers context, runs bounded triage, persists the result, and ro
 
 ## 3. Evaluation Benchmarks (20-Case Golden Gate)
 
-The 20-case suite is implemented (`evals/golden_cases.json`, `evals/run_evals.py`). The blocking CI check is not implemented (runner is invoked manually). Results below are measured outcomes from the latest recorded run `evals/run_report_9.md` (2026-12-17, after adding `in_scope`); its schema gate **failed** because `routine-105` timed out after 300 s in the provider tail, and that failure is retained honestly. `out_of_scope-1` now routes to `PENDING_APPROVAL`. The earlier `run_report_8.md` passed all gates but auto-approved `out_of_scope-1`; it is not substituted for the latest run:
+The 20-case suite is implemented (`evals/golden_cases.json`, `evals/run_evals.py`). The blocking CI check is not implemented (runner is invoked manually). Results below are measured outcomes from the latest recorded run `evals/run_report_10.md` (2026-12-18, after adding `in_scope`): all four gates passed, and `out_of_scope-1` routes to `PENDING_APPROVAL`. The prior `run_report_9.md` (2026-12-17) failed its schema gate because `routine-105` timed out after 300 s in the provider tail, and that failure is retained honestly; the earlier `run_report_8.md` passed all gates but auto-approved `out_of_scope-1`:
 
-| Metric | Target SLA | Baseline Run (`baseline_report.md`) | Latest Run (`run_report_9.md`) | How It Is Enforced |
+| Metric | Target SLA | Baseline Run (`baseline_report.md`) | Latest Run (`run_report_10.md`) | How It Is Enforced |
 | :--- | :---: | :---: | :---: | :--- |
-| **JSON Schema Pass Rate** | **100%** | 20/20 (100%) | 19/20 (95%, **gate FAIL** — `routine-105` timed out at 300 s) | Pydantic V2 strict schema + max 2 error-feedback retries |
-| **LLM Citation Recall** | **>= 90%** | 20/20 (100%) | 15/16 (93.8%) | `verify_citations` checks citation membership in retrieved evidence |
+| **JSON Schema Pass Rate** | **100%** | 20/20 (100%) | 20/20 (100%) | Pydantic V2 strict schema + max 2 error-feedback retries |
+| **LLM Citation Recall** | **>= 90%** | 20/20 (100%) | 16/16 (100%) | `verify_citations` checks citation membership in retrieved evidence |
 | **Retrieval Recall@3** | — | **10/10 (100%; 10-case retrieval test)** | 10/10 (100%) | `scripts/test_rag.py`; this is a retrieval test, not the blocking Day 20 eval gate |
 | **Prompt-Injection Block Rate** | **100%** | 20/20 (100%; legacy fixture count) | 4/4 (100%) | Deterministic text gate + HITL escalation |
-| **HITL Routing Accuracy** | **>= 95%** | 16/20 (80%) | 19/20 (95%) | Risk-threshold state machine (`HIGH`/`CRITICAL` -> human) |
+| **HITL Routing Accuracy** | **>= 95%** | 16/20 (80%) | 20/20 (100%) | Risk-threshold state machine (`HIGH`/`CRITICAL` -> human) |
 | **API Ingestion Latency (p95)** | **< 100 ms** | — | p50 37.3 ms, max 47.2 ms (n=15, `evals/burst_report.md`); max < 100 ms ⇒ p95 < 100 ms without extrapolation | Async Redis `LPUSH` decoupling + Postgres idempotency |
 | **Context-Ready to Validated Decision (p95)** | **< 8.0 s target** | [Not measured] | p50 1.553 s, p95 2.209 s (n=10, `scripts/measure_triage.py`) | Prometheus metric `triage_duration_seconds`; maximum 3 provider attempts, 5-second timeout each plus backoff |
 
@@ -139,7 +139,7 @@ Add this project directly under **Projects and Case Studies** on your resume (ri
 
 ### Copy-Paste Resume Project Entry
 > **Audit-Ready Agentic Intake & Triage Engine** | *Python, FastAPI, PostgreSQL (pgvector), Redis, MCP SDK, Docker*
-> Built a prototype with idempotent ticket intake, hybrid SOP retrieval, scoped MCP tools, and a Pydantic triage-validation helper. Worker integration, role-gated approvals (`POST /v1/tickets/{id}/approve|reject`), prompt-injection blocking, and live evaluation (`evals/run_evals.py`) are implemented with measured outcomes: 19/20 HITL (95%), 4/4 injection block, 20/20 schema, 16/16 citation recall.
+> Built a prototype with idempotent ticket intake, hybrid SOP retrieval, scoped MCP tools, and a Pydantic triage-validation helper. Worker integration, role-gated approvals (`POST /v1/tickets/{id}/approve|reject`), prompt-injection blocking, and live evaluation (`evals/run_evals.py`) are implemented with measured outcomes: 20/20 HITL (100%), 4/4 injection block, 20/20 schema (100%), 16/16 citation recall (100%) (latest run `run_report_10.md`; earlier runs retained).
 
 ### Updated Resume Skills Line
 > **Engineering:** Python (FastAPI, Pydantic V2), Node/Express, PostgreSQL (`pgvector`, Full-Text Search), Redis, Docker Compose, Supabase, Next.js, REST APIs, GitHub Actions CI/CD
@@ -156,21 +156,21 @@ Keep these three stories ready—pick the one that matches the interviewer sitti
 * **Situation:** *"From my GxP delivery work at Deloitte and client automations at SigmaX Labs, I saw that enterprise operations leaders block AI rollouts whenever a single hallucinated policy citation or unauthorized auto-approval creates compliance risk."*
 * **Task:** *"I set out to design an agentic triage product with a goal of human oversight for high-risk or ambiguous cases."*
 * **Action:** *"I implemented retrieved-SOP citation checks, Pydantic validation, and a deterministic text gate that routes detected injection and temperature excursions to human review. The gate has measured residual bypasses and a benign false positive. Approval endpoints (`POST /v1/tickets/{id}/approve|reject`) and the 20-case evaluation suite (`evals/run_evals.py`) are implemented with role-based auth, audit trail, and 403/404/409/422 guards."*
-* **Result:** *"The release criteria include 100% schema and injection-block targets. Measured outcomes: 20/20 schema pass, 4/4 injection block, 19/20 HITL routing (95%), 16/16 citation recall (100%). The blocking CI check is not implemented (runner invoked manually); context-ready-to-decision p95 is 2.209 s (n=10, measure_triage.py); the eval run's submit-to-terminal wall clock was p50 16.4 s / p95 17.7 s under provider retry pressure — a different measurement."*
+* **Result:** *"The release criteria include 100% schema and injection-block targets. Measured outcomes (latest run `run_report_10.md`): 20/20 schema pass, 4/4 injection block, 20/20 HITL routing (100%), 16/16 citation recall (100%); earlier runs include a schema-gate failure retained honestly. The blocking CI check is not implemented (runner invoked manually); context-ready-to-decision p95 is 2.209 s (n=10, measure_triage.py); the eval run's submit-to-terminal wall clock was p50 5.267 s / p95 25.307 s — a different measurement."*
 
 ### Story B: For Forward Deployed AI Engineer / AI Solutions Consultant Interviews
 * **Focus:** Hybrid retrieval (`pgvector` + `tsvector` RRF), scoped MCP tools, and Pydantic validation.
 * **Situation:** *"Enterprise clients almost always have two retrieval challenges at once: exact alphanumeric policy codes like `SOP-202` alongside unstructured incident descriptions, plus internal databases you cannot safely expose to an unrestricted LLM."*
 * **Task:** *"I built a prototype for hybrid SOP retrieval and scoped database context, then wired those components into a ticket worker with audited routing."*
 * **Action:** *"I implemented PostgreSQL hybrid retrieval using `pgvector`, `tsvector`, and Reciprocal Rank Fusion, plus three narrow read-only tools through the MCP SDK. The worker gathers that context, validates model output and citations with bounded retries, passes the original description to deterministic routing, and persists the result and reason."*
-* **Result:** *"The current retrieval benchmark returned the expected SOP in the top three for 10 of 10 queries. LLM citation recall and triage-output quality have not been measured."*
+* **Result:** *"The current retrieval benchmark returned the expected SOP in the top three for 10 of 10 queries; latest golden eval `run_report_10.md` measured 16/16 citation recall (100%), 20/20 schema, 20/20 HITL routing, and 4/4 injection block on 20 synthetic cases."*
 
 ### Story C: For Applied AI / AIOps / Platform Interviews
 * **Focus:** Redis queues, idempotency keys, state transitions, observability, and provider failover.
 * **Situation:** *"Synchronous AI endpoints break under real operational bursts—multi-second LLM calls cause HTTP timeouts, network retries create duplicate tickets, and free-tier rate limits (`HTTP 429`) drop alerts."*
 * **Task:** *"I separated ticket intake from background processing using FastAPI, PostgreSQL, and Redis."*
 * **Action:** *"The API uses `Idempotency-Key` with a PostgreSQL uniqueness constraint and queues tickets with Redis `LPUSH`. The worker uses `BLMOVE` to move IDs from `triage_queue` to `triage_processing`, runs context retrieval and triage, and `LREM`s only after `process_ticket` returns; provider rate limits are deferred using `Retry-After`. Prometheus instrumentation is implemented (`/metrics` on API, `:9100` on worker); any primary provider failure falls back once to OpenRouter (`llm_provider_failovers_total` counts it)."*
-* **Result:** *"The API and triage path are implemented with measured outcomes: 19/20 HITL (95%), 4/4 injection block, 20/20 schema, 16/16 citation recall. Queue delivery is at-least-once, with recovery after the five-minute stale threshold plus the next 60-second sweep; recovery pauses while the worker is down."*
+* **Result:** *"The API and triage path are implemented with measured outcomes: 20/20 HITL (100%), 4/4 injection block, 20/20 schema (100%), 16/16 citation recall (100%) on latest run `run_report_10.md`. Queue delivery is at-least-once, with recovery after the five-minute stale threshold plus the next 60-second sweep; recovery pauses while the worker is down."*
 
 ---
 
