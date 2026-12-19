@@ -2,21 +2,41 @@ global:
   resolve_timeout: 5m
 
 route:
-  group_by: ['alertname', 'job']
+  group_by: ['alertname', 'job', 'severity']
   group_wait: 30s
   group_interval: 5m
   repeat_interval: 4h
-  receiver: 'ops-placeholder'
+  receiver: 'ops-team'
   routes:
     - match:
         severity: critical
-      receiver: 'ops-placeholder'
+      receiver: 'ops-critical'
+      continue: true
+    - match:
+        severity: warning
+      receiver: 'ops-warning'
       continue: true
 
 receivers:
-  - name: 'ops-placeholder'
+  - name: 'ops-team'
     webhook_configs:
       - url: 'http://host.docker.internal:9093/alert'
+        send_resolved: true
+        http_config:
+          basic_auth:
+            username: 'alertmanager'
+            password: 'changeme'
+  - name: 'ops-critical'
+    webhook_configs:
+      - url: 'http://host.docker.internal:9093/alert/critical'
+        send_resolved: true
+        http_config:
+          basic_auth:
+            username: 'alertmanager'
+            password: 'changeme'
+  - name: 'ops-warning'
+    webhook_configs:
+      - url: 'http://host.docker.internal:9093/alert/warning'
         send_resolved: true
         http_config:
           basic_auth:

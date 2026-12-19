@@ -30,6 +30,11 @@ jobs:
       - name: Run offline checks
         run: python scripts/check_triage.py
 
+      - name: Validate alertmanager config
+        run: |
+          python -c "import yaml; yaml.safe_load(open('alertmanager.yml')); print('alertmanager.yml valid')"
+          python -c "import yaml; yaml.safe_load(open('prometheus_alerts.yml')); print('prometheus_alerts.yml valid')"
+
   mock-eval:
     runs-on: ubuntu-latest
     needs: offline-checks
@@ -68,7 +73,7 @@ jobs:
 
   playwright-e2e:
     runs-on: ubuntu-latest
-    needs: offline-checks
+    needs: [offline-checks, mock-eval]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

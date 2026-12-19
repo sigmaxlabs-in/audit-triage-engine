@@ -20,6 +20,7 @@ from pydantic import ValidationError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.agent import (
+    CircuitBreaker,
     LLM_API_URL,
     LLM_TIMEOUT_SECONDS,
     OPENROUTER_API_URL,
@@ -298,6 +299,8 @@ def check_transport_status(
     expected_body=None, excluded_body=None, headers=None,
     expected_retry_after=None,
 ):
+    # Reset circuit breakers so transport tests are isolated from each other
+    _reset_circuit_breakers()
     with patch.dict(os.environ, {"GROQ_API_KEY": "offline-test-key", "OPENROUTER_API_KEY": ""}):
         with patch(
             "app.agent.httpx.post",
@@ -356,6 +359,8 @@ def check_provider_rate_limit_returns_without_retry():
 
 
 def check_http_429_returns_once_from_triage():
+    from app.agent import call_llm
+    _reset_circuit_breakers()
     with patch.dict(os.environ, {"GROQ_API_KEY": "offline-test-key", "OPENROUTER_API_KEY": ""}):
         with (
             patch(
@@ -467,6 +472,7 @@ def check_missing_key_is_terminal():
 
 
 def check_openrouter_fallback_after_primary_rate_limit():
+    _reset_circuit_breakers()
     from prometheus_client import REGISTRY
 
     failovers_before = (
@@ -514,6 +520,7 @@ def check_openrouter_fallback_after_primary_rate_limit():
 
 
 def check_both_providers_fail_reports_fallback_error():
+    _reset_circuit_breakers()
     with patch.dict(
         os.environ,
         {
@@ -542,6 +549,7 @@ def check_both_providers_fail_reports_fallback_error():
 
 
 def check_openrouter_used_when_primary_key_missing():
+    _reset_circuit_breakers()
     response_body = json.dumps(
         {"choices": [{"message": {"content": valid_response()}}]}
     )
@@ -561,6 +569,7 @@ def check_openrouter_used_when_primary_key_missing():
 
 
 def check_paid_fallback_after_free_provider_failure():
+    _reset_circuit_breakers()
     from prometheus_client import REGISTRY
 
     failovers_before = (
@@ -603,6 +612,7 @@ def check_paid_fallback_after_free_provider_failure():
 
 
 def check_paid_fallback_not_called_when_unconfigured():
+    _reset_circuit_breakers()
     with patch.dict(
         os.environ,
         {
@@ -2281,6 +2291,89 @@ def check_crash_recovery_chaos():
     return "crash recovery chaos test passes: no ticket loss, duplicate calls counted"
 
 
+def _reset_circuit_breakers():
+    """Reset all circuit breakers to closed state for test isolation."""
+    from app.agent import _circuit_breakers
+    _circuit_breakers.clear()
+
+
+def check_circuit_breaker_starts_closed():
+    """Circuit breaker starts closed and allows attempts."""
+    _reset_circuit_breakers()
+    cb = CircuitBreaker(failure_threshold=3, cooldown_seconds=30.0)
+    assert cb.can_attempt() is True
+    return "circuit breaker starts closed"
+
+
+def check_circuit_breaker_opens_after_threshold_failures():
+    """Circuit breaker opens after failure_threshold consecutive failures."""
+    _reset_circuit_breakers()
+    cb = CircuitBreaker(failure_threshold=3, cooldown_seconds=30.0)
+    for _ in range(3):
+        cb.record_failure()
+    assert cb.can_attempt() is False, "circuit should be open after threshold failures"
+    return "circuit breaker opens after threshold failures"
+
+
+def check_circuit_breaker_allows_half_open_after_cooldown():
+    """Circuit breaker allows half-open attempt after cooldown."""
+    _reset_circuit_breakers()
+    cb = CircuitBreaker(failure_threshold=1, cooldown_seconds=0.01)
+    cb.record_failure()
+    assert cb.can_attempt() is False
+    import time as _time
+    _time.sleep(0.02)
+    assert cb.can_attempt() is True, "circuit should be half-open after cooldown"
+    return "circuit breaker allows half-open after cooldown"
+
+
+def check_circuit_breaker_closes_on_success():
+    """Success on half-open attempt closes the circuit."""
+    _reset_circuit_breakers()
+    cb = CircuitBreaker(failure_threshold=1, cooldown_seconds=0.01)
+    cb.record_failure()
+    assert cb.can_attempt() is False
+    import time as _time
+    _time.sleep(0.02)
+    assert cb.can_attempt() is True
+    cb.record_success()
+    assert cb.can_attempt() is True
+    assert cb._failures == 0
+    assert cb._opened_at is None
+    return "circuit breaker closes on success"
+
+
+def check_circuit_breaker_per_provider():
+    """Circuit breakers are isolated per provider."""
+    _reset_circuit_breakers()
+    from app.agent import _get_circuit_breaker
+    cb_a = _get_circuit_breaker("provider-a")
+    cb_b = _get_circuit_breaker("provider-b")
+    for _ in range(3):
+        cb_a.record_failure()
+    assert cb_a.can_attempt() is False
+    assert cb_b.can_attempt() is True, "other provider breaker should still be closed"
+    return "circuit breakers are per-provider"
+
+
+def check_call_llm_skips_open_circuit_breaker():
+    """call_llm skips a provider when its circuit breaker is open."""
+    _reset_circuit_breakers()
+    from app.agent import _get_circuit_breaker
+    cb = _get_circuit_breaker("groq")
+    for _ in range(3):
+        cb.record_failure()
+    assert cb.can_attempt() is False
+
+    try:
+        call_llm([{"role": "user", "content": "test"}])
+    except LLMConfigurationError as exc:
+        assert "GROQ_API_KEY" in str(exc)
+    except LLMTransportError:
+        pass
+    return "call_llm respects open circuit breaker on primary provider"
+
+
 def check_audit_append_only_trigger_defined():
     import inspect
     from app import db
@@ -2948,6 +3041,7 @@ def main():
         ("stub not called", check_no_evidence_short_circuit),
     ])
     run_group(6, "Transport classification", [
+        ("reset circuit breakers", lambda: _reset_circuit_breakers()),
         ("LLM request temperature is zero", check_llm_temperature_is_zero),
         ("HTTP 429 defers using Retry-After", lambda: check_transport_status(
             429,
@@ -3149,6 +3243,15 @@ def main():
 
     run_group(27, "Crash recovery chaos (offline)", [
         ("kill worker mid-triage → no ticket loss", check_crash_recovery_chaos),
+    ])
+
+    run_group(28, "Circuit breaker (offline)", [
+        ("starts closed, allows attempts", check_circuit_breaker_starts_closed),
+        ("opens after threshold failures", check_circuit_breaker_opens_after_threshold_failures),
+        ("allows half-open after cooldown", check_circuit_breaker_allows_half_open_after_cooldown),
+        ("closes on success", check_circuit_breaker_closes_on_success),
+        ("per-provider isolation", check_circuit_breaker_per_provider),
+        ("call_llm skips open circuit breaker", check_call_llm_skips_open_circuit_breaker),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")

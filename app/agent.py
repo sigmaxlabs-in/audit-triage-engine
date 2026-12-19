@@ -1,8 +1,8 @@
 import json
+import logging
 import math
 import os
 import re
-import sys
 import time
 import unicodedata
 from dataclasses import dataclass, field, replace
@@ -22,6 +22,8 @@ from app.db import get_conn, log_audit_event
 from app.metrics import llm_provider_failovers_total, llm_validation_retries_total
 from app.pii import mask_payload
 from app.scope import scope_reasons
+
+logger = logging.getLogger(__name__)
 
 
 MCP_TOOL_TIMEOUT_SECONDS = 2.0
@@ -247,6 +249,48 @@ def _post_chat_completion(
     return content
 
 
+class CircuitBreaker:
+    """Simple circuit breaker for LLM provider failover.
+
+    States: closed (normal), open (tripped, skip provider), half-open (trial after cooldown).
+    """
+
+    def __init__(self, failure_threshold: int = 3, cooldown_seconds: float = 30.0):
+        self.failure_threshold = failure_threshold
+        self.cooldown_seconds = cooldown_seconds
+        self._failures = 0
+        self._opened_at: float | None = None
+
+    def can_attempt(self) -> bool:
+        """Return True if a call can be attempted on this provider."""
+        if self._opened_at is None:
+            return True
+        if time.time() - self._opened_at >= self.cooldown_seconds:
+            return True  # half-open: allow one trial
+        return False
+
+    def record_success(self) -> None:
+        """Reset breaker after a successful call."""
+        self._failures = 0
+        self._opened_at = None
+
+    def record_failure(self) -> None:
+        """Record a failure; trip the circuit if threshold is reached."""
+        self._failures += 1
+        if self._failures >= self.failure_threshold:
+            self._opened_at = time.time()
+
+
+# Per-provider circuit breakers
+_circuit_breakers: dict[str, CircuitBreaker] = {}
+
+
+def _get_circuit_breaker(provider_name: str) -> CircuitBreaker:
+    if provider_name not in _circuit_breakers:
+        _circuit_breakers[provider_name] = CircuitBreaker()
+    return _circuit_breakers[provider_name]
+
+
 def _paid_fallback_config() -> tuple[str, str, str, float] | None:
     """Return optional paid OpenAI-compatible fallback configuration."""
     api_url = (os.getenv("PAID_LLM_API_URL") or "").strip()
@@ -267,57 +311,104 @@ def _paid_fallback_config() -> tuple[str, str, str, float] | None:
 
 
 def call_llm(messages: list[dict[str, str]]) -> str:
-    """Call primary Groq, then free OpenRouter, then optional paid fallback."""
+    """Call primary Groq, then free OpenRouter, then optional paid fallback.
+
+    Each provider is guarded by a circuit breaker. When a provider's breaker
+    is open, calls to that provider are skipped and the chain moves to the
+    next fallback. Breakers reset after a cooldown period or on success.
+    """
     primary_exc: LLMTransportError | LLMConfigurationError
+
+    # --- Primary: Groq ---
+    cb_primary = _get_circuit_breaker("groq")
     try:
+        if not cb_primary.can_attempt():
+            raise LLMTransportError(
+                "circuit_open",
+                "Primary provider circuit breaker is open",
+                retryable=True,
+                retry_after_seconds=None,
+            )
         api_key = os.getenv("GROQ_API_KEY")
         if not api_key or api_key == "paste_your_groq_key_here":
             raise LLMConfigurationError("GROQ_API_KEY is required for LLM triage")
-        return _post_chat_completion(messages, LLM_API_URL, api_key, LLM_MODEL)
+        result = _post_chat_completion(messages, LLM_API_URL, api_key, LLM_MODEL)
+        cb_primary.record_success()
+        return result
     except (LLMTransportError, LLMConfigurationError) as exc:
-        primary_exc = exc
+        if isinstance(exc, LLMTransportError) and exc.reason_code == "circuit_open":
+            primary_exc = exc  # breaker open, continue to fallback
+        else:
+            cb_primary.record_failure()
+            primary_exc = exc
 
+    # --- Fallback 1: OpenRouter free ---
     openrouter_exc: LLMTransportError | None = None
+    cb_openrouter = _get_circuit_breaker("openrouter")
     fallback_key = os.getenv("OPENROUTER_API_KEY")
     if fallback_key and fallback_key != "paste_your_openrouter_key_here":
         fallback_model = os.getenv("OPENROUTER_MODEL") or OPENROUTER_MODEL
-        llm_provider_failovers_total.inc()
-        try:
-            return _post_chat_completion(
-                messages,
-                OPENROUTER_API_URL,
-                fallback_key,
-                fallback_model,
-                timeout=OPENROUTER_TIMEOUT_SECONDS,
+        if not cb_openrouter.can_attempt():
+            openrouter_exc = LLMTransportError(
+                "circuit_open",
+                "OpenRouter fallback circuit breaker is open",
+                retryable=True,
+                retry_after_seconds=None,
             )
-        except LLMTransportError as exc:
-            openrouter_exc = exc
+        else:
+            try:
+                llm_provider_failovers_total.inc()
+                result = _post_chat_completion(
+                    messages,
+                    OPENROUTER_API_URL,
+                    fallback_key,
+                    fallback_model,
+                    timeout=OPENROUTER_TIMEOUT_SECONDS,
+                )
+                cb_openrouter.record_success()
+                return result
+            except LLMTransportError as exc:
+                cb_openrouter.record_failure()
+                openrouter_exc = exc
 
+    # --- Fallback 2: Paid (optional) ---
     paid_config = _paid_fallback_config()
     if paid_config is not None:
         paid_url, paid_key, paid_model, paid_timeout = paid_config
+        cb_paid = _get_circuit_breaker("paid")
         llm_provider_failovers_total.inc()
-        try:
-            return _post_chat_completion(
-                messages,
-                paid_url,
-                paid_key,
-                paid_model,
-                timeout=paid_timeout,
+        if not cb_paid.can_attempt():
+            paid_exc = LLMTransportError(
+                "circuit_open",
+                "Paid fallback circuit breaker is open",
+                retryable=True,
+                retry_after_seconds=None,
             )
-        except LLMTransportError as paid_exc:
-            free_detail = (
-                f"; free OpenRouter fallback failed: {openrouter_exc.reason_code}"
-                if openrouter_exc is not None
-                else ""
-            )
-            raise LLMTransportError(
-                paid_exc.reason_code,
-                f"{paid_exc} (primary provider failed first: "
-                f"{primary_exc.reason_code}{free_detail})",
-                paid_exc.retryable,
-                paid_exc.retry_after_seconds,
-            ) from paid_exc
+        else:
+            try:
+                result = _post_chat_completion(
+                    messages,
+                    paid_url,
+                    paid_key,
+                    paid_model,
+                    timeout=paid_timeout,
+                )
+                cb_paid.record_success()
+                return result
+            except LLMTransportError as paid_exc:
+                cb_paid.record_failure()
+                free_detail = (
+                    f"; free OpenRouter fallback failed: {openrouter_exc.reason_code}"
+                    if openrouter_exc is not None
+                    else ""
+                )
+                raise LLMTransportError(
+                    paid_exc.reason_code,
+                    f"{paid_exc} (primary provider failed first: "
+                    f"{primary_exc.reason_code}{free_detail})",
+                    paid_exc.retryable,
+                    paid_exc.retry_after_seconds,
+                ) from paid_exc
 
     if openrouter_exc is not None:
         raise LLMTransportError(
@@ -397,11 +488,8 @@ def _log_triage_attempt(
     attempt: int, outcome: str, message_count: int, error: str | None = None
 ) -> None:
     detail = f" error={error}" if error else ""
-    print(
-        f"attempt={attempt}/{LLM_MAX_ATTEMPTS} outcome={outcome} "
-        f"messages={message_count}{detail}",
-        file=sys.stderr,
-        flush=True,
+    logger.info(
+        f"Triage attempt attempt={attempt}/{LLM_MAX_ATTEMPTS} outcome={outcome} messages={message_count} error={error}"
     )
 
 

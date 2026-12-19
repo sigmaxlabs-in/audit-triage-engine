@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import math
 import os
 import time
@@ -34,6 +35,8 @@ from app.metrics import (
     worker_processing_depth,
     worker_queue_depth,
 )
+
+logger = logging.getLogger(__name__)
 
 TRIAGE_QUEUE_KEY = "triage_queue"
 PROCESSING_QUEUE_KEY = "triage_processing"
@@ -474,7 +477,7 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
             conn.close()
 
         if ticket is None:
-            print(f"Skipping missing ticket {ticket_id}", flush=True)
+            logger.warning(f"Skipping missing ticket ticket_id={ticket_id}")
             return
 
         current_state = ticket["status"]
@@ -497,9 +500,8 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
                 conn.close()
             current_state = "PROCESSING"
         elif current_state not in {"PROCESSING", "CONTEXT_GATHERED"}:
-            print(
-                f"Skipping ticket {ticket_id} in state {current_state}",
-                flush=True,
+            logger.warning(
+                f"Skipping ticket in non-processable state ticket_id={ticket_id} current_state={current_state}"
             )
             return
 
@@ -551,10 +553,8 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
                     reason="provider_rate_limited_exhausted"
                 ).inc()
                 current_state = "PENDING_APPROVAL"
-                print(
-                    f"Ticket {ticket_id} routed to PENDING_APPROVAL: "
-                    "provider_rate_limited_exhausted",
-                    flush=True,
+                logger.warning(
+                    f"Ticket routed to PENDING_APPROVAL: provider rate limited exhausted ticket_id={ticket_id}"
                 )
                 return
 
@@ -574,10 +574,8 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
                 DELAYED_QUEUE_KEY,
                 {str(ticket_id): retry_at_epoch},
             )
-            print(
-                f"Deferred ticket {ticket_id} for {delay_seconds:.2f}s "
-                "after provider rate limit",
-                flush=True,
+            logger.info(
+                f"Deferred ticket after provider rate limit ticket_id={ticket_id} delay_seconds={delay_seconds}"
             )
             return
 
@@ -598,26 +596,20 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
         severity = triage_data.get("severity", "UNKNOWN")
         tickets_total.labels(final_status=routing.state, severity=severity).inc()
         current_state = routing.state
-        print(
-            f"Ticket {ticket_id} routed to {routing.state}: {routing.reason}",
-            flush=True,
+        logger.info(
+            f"Ticket routed ticket_id={ticket_id} state={routing.state} reason={routing.reason}"
         )
     except Exception as exc:
         if deferred_result_persisted:
-            print(
-                f"Ticket {ticket_id} remains recoverable in "
-                f"{current_state} after deferred scheduling failed: "
-                f"{type(exc).__name__}: {exc}",
-                flush=True,
+            logger.warning(
+                f"Ticket remains recoverable after deferred scheduling failed ticket_id={ticket_id} current_state={current_state} error_type={type(exc).__name__} error={exc}"
             )
         elif current_state is not None:
             try:
                 _mark_failed(ticket_id, current_state, exc)
             except Exception as mark_failed_error:
-                print(
-                    f"Could not mark ticket {ticket_id} FAILED: "
-                    f"{type(mark_failed_error).__name__}: {mark_failed_error}",
-                    flush=True,
+                logger.error(
+                    f"Could not mark ticket FAILED ticket_id={ticket_id} error_type={type(mark_failed_error).__name__} error={mark_failed_error}"
                 )
         raise
 
@@ -625,6 +617,10 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
 def run_worker():
     """Consume tickets continuously and replace global r after Redis ConnectionError."""
     global r
+    logging.basicConfig(
+        level=logging.INFO,
+        format='{"timestamp": "%(asctime)s", "level": "%(levelname)s", "logger": "%(name)s", "message": %(message)s}',
+    )
     # Start Prometheus metrics HTTP server on port 9100
     start_http_server(9100)
     last_recovery_sweep = 0.0
@@ -636,10 +632,7 @@ def run_worker():
                 recovered = recover_stale_tickets(r)
                 last_recovery_sweep = now
                 if recovered:
-                    print(
-                        f"Recovery sweep re-enqueued {recovered} stale ticket(s)",
-                        flush=True,
-                    )
+                    logger.info(f"Recovery sweep re-enqueued stale tickets recovered_count={recovered}")
             promote_due_tickets(r)
             item = r.blmove(
                 TRIAGE_QUEUE_KEY,
@@ -650,13 +643,12 @@ def run_worker():
             )
         except redis.exceptions.ConnectionError:
             # Connection dropped — rebuild client and continue
+            logger.warning("Redis connection dropped, rebuilding client")
             r = make_redis_client()
             continue
         except psycopg.OperationalError as exc:
-            print(
-                f"Recovery sweep could not reach Postgres; retrying: "
-                f"{type(exc).__name__}: {exc}",
-                flush=True,
+            logger.error(
+                f"Recovery sweep could not reach Postgres, retrying error_type={type(exc).__name__} error={exc}"
             )
             time.sleep(5)
             continue
@@ -667,17 +659,15 @@ def run_worker():
         try:
             ticket_id = uuid.UUID(item.decode("utf-8"))
         except ValueError as exc:
-            print(f"Skipping invalid queue item: {exc}", flush=True)
+            logger.warning(f"Skipping invalid queue item error={exc}")
             continue
 
         try:
             process_ticket(ticket_id)
             r.lrem(PROCESSING_QUEUE_KEY, 1, item)
         except Exception as exc:
-            print(
-                f"Ticket {ticket_id} processing failed: "
-                f"{type(exc).__name__}: {exc}",
-                flush=True,
+            logger.error(
+                f"Ticket processing failed ticket_id={ticket_id} error_type={type(exc).__name__} error={exc}"
             )
 
 
