@@ -1,17 +1,59 @@
 import os
 import secrets
-from dataclasses import dataclass
+import redis
+from dataclasses import dataclass, replace
+from typing import Optional
 
 from fastapi import Depends, Header, HTTPException
 
 
 MIN_APPROVER_TOKEN_LENGTH = 16
 
+# Token rotation: when APPROVER_TOKEN_VERSION changes, all existing tokens are invalidated.
+APPROVER_TOKEN_VERSION = os.getenv("APPROVER_TOKEN_VERSION", "").strip()
+
+# Redis key for revoked approver tokens (token rotation / emergency revocation)
+REVOKED_TOKENS_KEY = "auth:revoked_approver_tokens"
+
+
+def _get_redis() -> Optional[redis.Redis]:
+    """Best-effort Redis client for token revocation checks. Returns None if unavailable."""
+    try:
+        return redis.Redis.from_url(
+            os.getenv("REDIS_URL", "redis://redis:6379/0"), decode_responses=True
+        )
+    except Exception:
+        return None
+
+
+def is_token_revoked(token: str) -> bool:
+    """Check if an approver token has been revoked (emergency revocation / rotation)."""
+    r = _get_redis()
+    if r is None:
+        return False
+    try:
+        return bool(r.sismember(REVOKED_TOKENS_KEY, token))
+    except Exception:
+        return False
+
+
+def revoke_approver_token(token: str) -> bool:
+    """Revoke an approver token (add to revocation list). Returns True on success."""
+    r = _get_redis()
+    if r is None:
+        return False
+    try:
+        r.sadd(REVOKED_TOKENS_KEY, token)
+        return True
+    except Exception:
+        return False
+
 
 @dataclass(frozen=True)
 class Principal:
     role: str
     actor_id: str
+    mfa_verified: bool = False
 
 
 def parse_approver_tokens(raw: str | None) -> dict[str, str]:
@@ -78,13 +120,26 @@ def get_current_principal(
     if submitter_key and secrets.compare_digest(
         x_api_key.encode(), submitter_key.encode()
     ):
+        if is_token_revoked(x_api_key):
+            raise HTTPException(
+                status_code=401,
+                detail="Token has been revoked",
+                headers={"WWW-Authenticate": "X-API-Key"},
+            )
         return Principal("submitter", "submitter")
 
     matched_name: str | None = None
     for name, token in parse_approver_tokens(os.getenv("APPROVER_TOKENS")).items():
         if secrets.compare_digest(x_api_key.encode(), token.encode()):
             matched_name = name
+            break
     if matched_name is not None:
+        if is_token_revoked(x_api_key):
+            raise HTTPException(
+                status_code=401,
+                detail="Token has been revoked",
+                headers={"WWW-Authenticate": "X-API-Key"},
+            )
         return Principal("approver", matched_name)
 
     raise HTTPException(

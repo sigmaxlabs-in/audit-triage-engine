@@ -113,14 +113,17 @@ def require_mfa(principal: Principal = Depends(get_current_principal)) -> Princi
     """
     Dependency that enforces MFA for required roles.
     In dev mode, this is a no-op.
+    In production, requires principal.mfa_verified to be True
+    (set from OIDC claims when hybrid auth is used).
     """
     if ENV == "dev":
         return principal
 
-    if principal.role in MFA_REQUIRED_ROLES:
-        # In production, we'd check the OIDC claims for mfa_verified
-        # For now, this is a stub that would integrate with the OIDC validator
-        pass
+    if principal.role in MFA_REQUIRED_ROLES and not principal.mfa_verified:
+        raise HTTPException(
+            status_code=403,
+            detail="MFA verification required for this role",
+        )
     return principal
 
 
@@ -151,7 +154,11 @@ async def get_current_principal_hybrid(
         claims = await resolve_oidc_claims(token)
         if claims:
             role = "approver" if "approver" in (claims.roles or []) else "submitter"
-            return Principal(role, claims.sub)
+            return Principal(
+                role,
+                claims.sub,
+                mfa_verified=bool(claims.mfa_verified),
+            )
 
     # Fall back to API key authentication
     return get_current_principal(x_api_key)

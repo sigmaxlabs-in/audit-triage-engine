@@ -15,6 +15,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app.auth import get_current_role, require_approver, validate_api_keys
+from app.auth_oidc import (
+    get_current_principal_hybrid,
+    require_approver_hybrid,
+    require_mfa,
+)
 from app.audit_export import AuditExportResponse, export_audit_endpoint
 from app.agent import VALID_TRANSITIONS
 from app.db import get_conn, init_db, log_audit_event
@@ -455,6 +460,7 @@ def approve_ticket(
     ticket_id: uuid.UUID,
     payload: ApproveRequest,
     actor_id: str = Depends(require_approver),
+    _mfa: Principal = Depends(require_mfa),
 ):
     conn = get_conn()
     try:
@@ -518,6 +524,7 @@ def reject_ticket(
     ticket_id: uuid.UUID,
     payload: RejectRequest,
     actor_id: str = Depends(require_approver),
+    _mfa: Principal = Depends(require_mfa),
 ):
     conn = get_conn()
     try:

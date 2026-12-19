@@ -2374,6 +2374,67 @@ def check_call_llm_skips_open_circuit_breaker():
     return "call_llm respects open circuit breaker on primary provider"
 
 
+def check_principal_mfa_verified_default():
+    """Principal defaults mfa_verified=False for API key auth."""
+    from app.auth import Principal
+    p = Principal("approver", "test-user")
+    assert p.mfa_verified is False
+    p2 = Principal("approver", "oidc-user", mfa_verified=True)
+    assert p2.mfa_verified is True
+    return "Principal.mfa_verified defaults correctly"
+
+
+def check_require_mfa_dev_mode_noop():
+    """require_mfa is a no-op in dev mode even without mfa_verified."""
+    from app.auth_oidc import require_mfa, ENV as OIDC_ENV
+    from app.auth import Principal
+
+    assert OIDC_ENV == "dev", "test assumes dev ENV"
+    p = Principal("approver", "test-user", mfa_verified=False)
+    result = require_mfa(p)
+    assert result is p
+    return "require_mfa is no-op in dev mode"
+
+
+def check_token_revocation():
+    """revoke_approver_token and is_token_revoked work with Redis."""
+    from app.auth import revoke_approver_token, is_token_revoked
+    token = "test-revoke-token-12345678"
+    assert is_token_revoked(token) is False  # not revoked yet
+    assert revoke_approver_token(token) is True
+    assert is_token_revoked(token) is True
+    return "token revocation works"
+
+
+def check_require_mfa_prod_blocks_unverified():
+    """require_mfa blocks unverified approver in prod mode."""
+    from app.auth_oidc import require_mfa, ENV as OIDC_ENV, MFA_REQUIRED_ROLES
+    from app.auth import Principal
+    from fastapi import HTTPException
+
+    # Monkeypatch to prod
+    import app.auth_oidc as oidc_mod
+    orig_env = oidc_mod.ENV
+    orig_roles = oidc_mod.MFA_REQUIRED_ROLES
+    oidc_mod.ENV = "prod"
+    try:
+        p = Principal("approver", "test-user", mfa_verified=False)
+        try:
+            require_mfa(p)
+            raise AssertionError("require_mfa should have raised HTTPException")
+        except HTTPException as exc:
+            assert exc.status_code == 403
+            assert "MFA" in str(exc.detail)
+
+        p2 = Principal("approver", "oidc-user", mfa_verified=True)
+        result = require_mfa(p2)
+        assert result is p2
+    finally:
+        oidc_mod.ENV = orig_env
+        oidc_mod.MFA_REQUIRED_ROLES = orig_roles
+    return "require_mfa blocks unverified approver in prod"
+
+
 def check_audit_append_only_trigger_defined():
     import inspect
     from app import db
@@ -3252,6 +3313,13 @@ def main():
         ("closes on success", check_circuit_breaker_closes_on_success),
         ("per-provider isolation", check_circuit_breaker_per_provider),
         ("call_llm skips open circuit breaker", check_call_llm_skips_open_circuit_breaker),
+    ])
+
+    run_group(29, "OIDC/MFA + token rotation (offline)", [
+        ("Principal.mfa_verified defaults correctly", check_principal_mfa_verified_default),
+        ("require_mfa no-op in dev mode", check_require_mfa_dev_mode_noop),
+        ("token revocation works", check_token_revocation),
+        ("require_mfa blocks unverified approver in prod", check_require_mfa_prod_blocks_unverified),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")
