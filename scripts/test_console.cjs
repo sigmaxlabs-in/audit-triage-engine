@@ -10,6 +10,8 @@
  * Optional env:
  *   APPROVE_TICKET_ID  existing PENDING_APPROVAL ticket to approve (mutates DB)
  *   REJECT_TICKET_ID   existing PENDING_APPROVAL ticket to reject (mutates DB)
+ *   SEED_PENDING_TICKETS=1  submit high-risk tickets and wait for PENDING_APPROVAL
+ *   EXPECT_LIVE_ROUTE  expected route badge text after live submit (e.g. AUTO_APPROVED)
  *   CONSOLE_URL        default http://localhost:8000/console
  *   LIVE_SUBMIT=0      skip the live composer submission (still tests other tabs)
  */
@@ -33,13 +35,17 @@ function readEnvFile(name) {
   return "";
 }
 
-function readApprover() {
+function readApproverEntries() {
   const raw = readEnvFile("APPROVER_TOKENS");
-  const entries = raw.split(",").map((entry) => entry.trim()).filter(Boolean).map((entry) => {
+  return raw.split(",").map((entry) => entry.trim()).filter(Boolean).map((entry) => {
     const idx = entry.indexOf(":");
     if (idx <= 0) return null;
     return { name: entry.slice(0, idx).trim(), token: entry.slice(idx + 1).trim() };
   }).filter(Boolean);
+}
+
+function readApprover() {
+  const entries = readApproverEntries();
   if (!entries.length) return null;
   const wanted = (process.env.APPROVER_NAME || "").trim();
   const selected = (wanted && entries.find((entry) => entry.name === wanted)) || entries[0];
@@ -54,21 +60,74 @@ function log(step, detail) {
   console.log((detail === undefined ? "" : "") + "[" + step + "]" + (detail === undefined ? "" : " " + detail));
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function submitPendingTicket(submitKey, description) {
+  const idemKey = "e2e-pending-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10);
+  const response = await fetch(ORIGIN + "/v1/tickets", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-API-Key": submitKey,
+      "Idempotency-Key": idemKey,
+    },
+    body: JSON.stringify({ service_name: "cold-storage", description }),
+  });
+  const text = await response.text();
+  assert(response.ok, "seed pending ticket submit failed: HTTP " + response.status + " " + text);
+  const submitted = JSON.parse(text);
+  assert(submitted.ticket_id, "seed pending ticket missing ticket_id: " + text);
+  const progressive = ["PROCESSING", "CONTEXT_GATHERED", "TRIAGED", "PENDING_APPROVAL"];
+  const deadline = Date.now() + 90000;
+  let lastStatus = submitted.status || "";
+  while (Date.now() < deadline) {
+    const got = await fetch(ORIGIN + "/v1/tickets/" + encodeURIComponent(submitted.ticket_id), {
+      headers: { "X-API-Key": submitKey },
+    });
+    if (got.ok) {
+      const body = await got.json();
+      lastStatus = (body.ticket && body.ticket.status) || "unknown";
+      if (lastStatus === "PENDING_APPROVAL") return submitted.ticket_id;
+      assert(progressive.includes(lastStatus) || lastStatus === "RECEIVED",
+        "seed pending ticket reached unexpected status " + lastStatus + " for " + submitted.ticket_id);
+    }
+    await sleep(1000);
+  }
+  throw new Error("seed pending ticket did not reach PENDING_APPROVAL in 90s: " + submitted.ticket_id + " last=" + lastStatus);
+}
+
 (async () => {
   fs.mkdirSync(SHOTS, { recursive: true });
   const submitKey = readEnvFile("SUBMITTER_API_KEY");
   const approver = readApprover();
+  const approverEntries = readApproverEntries();
   const approverToken = approver ? approver.token : "";
   const approverName = approver ? approver.name : "";
-  const approveTicket = (process.env.APPROVE_TICKET_ID || "").trim();
-  const rejectTicket = (process.env.REJECT_TICKET_ID || "").trim();
+  const secondApprover = approverEntries.find((entry) => entry.token !== approverToken) || null;
+  let approveTicket = (process.env.APPROVE_TICKET_ID || "").trim();
+  let rejectTicket = (process.env.REJECT_TICKET_ID || "").trim();
   const getTicket = (process.env.GET_TICKET_ID || "").trim();
   const liveSubmit = process.env.LIVE_SUBMIT !== "0";
+  const expectLiveRoute = (process.env.EXPECT_LIVE_ROUTE || "").trim();
+  const seedPending = process.env.SEED_PENDING_TICKETS === "1";
   assert(approverName && approverName.length <= 64, "APPROVER_TOKENS must contain a 1-64 char approver name");
   assert(submitKey && approverToken, "SUBMITTER_API_KEY and APPROVER_TOKENS must be set in .env");
   if (approveTicket) assert(/^[0-9a-f-]{36}$/i.test(approveTicket), "APPROVE_TICKET_ID must be a UUID");
   if (rejectTicket) assert(/^[0-9a-f-]{36}$/i.test(rejectTicket), "REJECT_TICKET_ID must be a UUID");
   if (getTicket) assert(/^[0-9a-f-]{36}$/i.test(getTicket), "GET_TICKET_ID must be a UUID");
+
+  if (seedPending) {
+    log("seed", "submitting high-risk tickets and waiting for PENDING_APPROVAL");
+    const pendingDescription = (
+      "Freezer unit temperature rose above 8 degrees for 25 minutes; "
+      + "product integrity is in question."
+    );
+    if (!approveTicket) approveTicket = await submitPendingTicket(submitKey, pendingDescription);
+    if (!rejectTicket) rejectTicket = await submitPendingTicket(submitKey, pendingDescription);
+    log("seed", "approve=" + approveTicket + " reject=" + rejectTicket);
+  }
 
   const executablePath = process.env.CHROME_PATH || (fs.existsSync("/usr/bin/google-chrome") ? "/usr/bin/google-chrome" : undefined);
   const browser = await chromium.launch({ headless: true, executablePath: executablePath, args: ["--no-sandbox"] });
@@ -246,24 +305,22 @@ function log(step, detail) {
         return false;
       }, null, { timeout: 195000 }).then((handle) => handle.jsonValue()).catch(() => "timeout");
       const statusText = await page.locator("#status-line").textContent().catch(() => "");
-      if (outcome === "routed") {
-        await page.waitForFunction(() => document.getElementById("tab-inspector").getAttribute("aria-selected") === "true");
-        const liveText = await page.locator("#inspector").textContent();
-        assert(liveText.includes("Decision") && liveText.includes("Audit trail") && liveText.includes("SOP version") && liveText.includes("In scope"),
-          "live inspector shows decision, in_scope, SOP version, audit trail");
-        assert(liveText.includes("Evidence used"), "live inspector shows evidence used");
-        const liveTicketId = (await page.locator("#inspector .insp-head h2.mono").textContent()).trim();
-        results.liveSubmit = "routed";
-        results.liveTicketId = liveTicketId;
-        results.liveStatusText = statusText.trim();
-        log("live submit", statusText.trim());
-        await page.screenshot({ path: path.join(SHOTS, "04-inspector-live.png"), fullPage: true, animations: "disabled" });
-      } else {
-        results.liveSubmit = outcome;
-        results.liveStatusText = statusText.trim();
-        log("live submit", "did not reach terminal state (" + outcome + "): " + statusText.trim());
-        assert((await page.locator("#ticket-submit").isEnabled()), "submit button re-enabled after live attempt");
+      results.liveSubmit = outcome;
+      results.liveStatusText = statusText.trim();
+      assert(outcome === "routed",
+        "live submit reached routed state (got " + outcome + "): " + statusText.trim());
+      await page.waitForFunction(() => document.getElementById("tab-inspector").getAttribute("aria-selected") === "true");
+      const liveText = await page.locator("#inspector").textContent();
+      assert(liveText.includes("Decision") && liveText.includes("Audit trail") && liveText.includes("SOP version") && liveText.includes("In scope"),
+        "live inspector shows decision, in_scope, SOP version, audit trail");
+      assert(liveText.includes("Evidence used"), "live inspector shows evidence used");
+      if (expectLiveRoute) {
+        assert(liveText.includes(expectLiveRoute), "live inspector shows expected route " + expectLiveRoute);
       }
+      const liveTicketId = (await page.locator("#inspector .insp-head h2.mono").textContent()).trim();
+      results.liveTicketId = liveTicketId;
+      log("live submit", statusText.trim());
+      await page.screenshot({ path: path.join(SHOTS, "04-inspector-live.png"), fullPage: true, animations: "disabled" });
     }
 
     if (approveTicket) {
@@ -288,6 +345,10 @@ function log(step, detail) {
         const line = document.getElementById("status-line");
         return (head && head.textContent.trim() === id) || (line && /not loaded|failed/i.test(line.textContent));
       }, approveTicket, { timeout: 15000 });
+      await page.waitForFunction((name) => {
+        const badge = document.querySelector("#inspector .approve-bar .badge.neutral");
+        return badge && badge.textContent.includes("Claimed by " + name);
+      }, approverName, { timeout: 15000 });
       const pendingText = await page.locator("#inspector").textContent();
       assert(pendingText.includes(approveTicket), "ticket loaded in inspector");
       assert((await page.locator("#inspector .insp-head .badge").first().textContent()).trim() === "PENDING_APPROVAL",
@@ -340,6 +401,73 @@ function log(step, detail) {
     }
 
     if (rejectTicket) {
+      log("step", "test claim auto-claim and release flow");
+      await page.locator("#tab-inspector").click();
+      await page.locator("#open-ticket-id").fill(rejectTicket);
+      await page.locator("#open-ticket-btn").click();
+      await page.waitForFunction((id) => {
+        const head = document.querySelector("#inspector .insp-head h2.mono");
+        return head && head.textContent.trim() === id;
+      }, rejectTicket, { timeout: 15000 });
+      await page.waitForFunction((name) => {
+        const badge = document.querySelector("#inspector .approve-bar .badge.neutral");
+        return badge && badge.textContent.includes("Claimed by " + name);
+      }, approverName, { timeout: 15000 });
+      assert(await page.locator('#inspector [data-action="release-claim"]').isVisible(),
+        "Release claim button visible after auto-claim");
+      assert(!(await page.locator('#inspector [data-action="claim-ticket"]').isVisible().catch(() => false)),
+        "Claim button hidden after auto-claim");
+
+      if (secondApprover) {
+        const context2 = await browser.newContext({ viewport: { width: 1440, height: 950 } });
+        const page2 = await context2.newPage();
+        try {
+          await page2.goto(BASE, { waitUntil: "networkidle" });
+          await page2.waitForFunction(() => {
+            const el = document.getElementById("health-text");
+            return el && el.textContent.trim() === "Service healthy";
+          }, null, { timeout: 10000 });
+          await page2.locator("#keys-toggle").click();
+          await page2.locator("#key-submitter").fill(submitKey);
+          await page2.locator("#key-approver").fill(secondApprover.token);
+          await page2.locator("#keys-save").click();
+          if (await page2.locator("#keys-close").isVisible().catch(() => false)) {
+            await page2.locator("#keys-close").click();
+            await page2.locator("#keys-panel").waitFor({ state: "hidden" });
+          }
+          await page2.locator("#tab-inspector").click();
+          await page2.locator("#open-ticket-id").fill(rejectTicket);
+          await page2.locator("#open-ticket-btn").click();
+          await page2.waitForFunction((id) => {
+            const head = document.querySelector("#inspector .insp-head h2.mono");
+            return head && head.textContent.trim() === id;
+          }, rejectTicket, { timeout: 15000 });
+          await page2.waitForFunction((name) => {
+            const badge = document.querySelector("#inspector .approve-bar .badge.neutral");
+            return badge && badge.textContent.includes("Claimed by " + name);
+          }, approverName, { timeout: 15000 });
+          assert(!(await page2.locator('#inspector [data-action="claim-ticket"]').isVisible().catch(() => false)),
+            "second approver sees ticket as already claimed");
+        } finally {
+          await context2.close();
+        }
+      } else {
+        log("claim", "second approver not configured; skipped concurrent view check");
+      }
+
+      await page.locator('#inspector [data-action="release-claim"]').click();
+      await page.waitForFunction(() => {
+        const btn = document.querySelector('#inspector [data-action="claim-ticket"]');
+        return btn && !btn.hidden;
+      }, null, { timeout: 15000 });
+      assert(!(await page.locator('#inspector [data-action="release-claim"]').isVisible().catch(() => false)),
+        "Release button hidden after releasing claim");
+      results.claimRelease = {
+        claimedBy: approverName,
+        secondApproverChecked: secondApprover ? secondApprover.name : null,
+      };
+      log("claim", "auto-claim visible, concurrent view blocked, release restores claim button");
+
       log("step", "load second PENDING_APPROVAL ticket and reject with required reason");
       await page.locator("#open-ticket-id").fill(rejectTicket);
       await page.locator("#open-ticket-btn").click();
@@ -347,6 +475,10 @@ function log(step, detail) {
         const head = document.querySelector("#inspector .insp-head h2.mono");
         return head && head.textContent.trim() === id;
       }, rejectTicket, { timeout: 15000 });
+      await page.waitForFunction((name) => {
+        const badge = document.querySelector("#inspector .approve-bar .badge.neutral");
+        return badge && badge.textContent.includes("Claimed by " + name);
+      }, approverName, { timeout: 15000 });
       assert((await page.locator("#inspector .insp-head .badge").first().textContent()).trim() === "PENDING_APPROVAL",
         "second ticket is PENDING_APPROVAL");
       await page.locator('#inspector [data-action="reject-open"]').click();
@@ -368,75 +500,6 @@ function log(step, detail) {
       assert(rejectTimeline.includes("approver:" + approverName), "rejection audit shows approver name");
       results.rejected = true;
       log("reject", "PENDING_APPROVAL -> REJECTED with audited reason, empty reason blocked");
-    }
-
-    // Test claim/release flow with concurrent approvers
-    if (rejectTicket) {
-      log("step", "test concurrent claim race (two approvers, one ticket)");
-      const pendingTicketId = rejectTicket; // This ticket should still be PENDING before reject
-      // Actually it's REJECTED now. We need a fresh pending ticket.
-      // Use the live ticket if it went PENDING, or skip
-      if (results.liveTicketId) {
-        const freshPending = results.liveTicketId;
-        log("step", "testing claim race on fresh ticket: " + freshPending);
-        
-        // Open ticket in first context (approver 1)
-        await page.locator("#open-ticket-id").fill(freshPending);
-        await page.locator("#open-ticket-btn").click();
-        await page.waitForFunction((id) => {
-          const head = document.querySelector("#inspector .insp-head h2.mono");
-          return head && head.textContent.trim() === id;
-        }, freshPending, { timeout: 15000 });
-        
-        // Verify claim button exists (not yet claimed)
-        assert(await page.locator('[data-action="claim-ticket"]').isVisible(), "Claim button visible");
-        
-        // Approver 1 claims
-        await page.locator('[data-action="claim-ticket"]').click();
-        await page.waitForTimeout(1000);
-        
-        // Verify claimed by approver 1
-        const claimBadge1 = await page.locator('.badge.neutral').textContent();
-        assert(claimBadge1.includes("Claimed by"), "Ticket shows claimed");
-        
-        // Open second browser context (approver 2)
-        const context2 = await browser.newContext({ viewport: { width: 1440, height: 950 } });
-        const page2 = await context2.newPage();
-        await page2.goto(BASE, { waitUntil: "networkidle" });
-        
-        // Approver 2 loads keys
-        await page2.locator("#keys-toggle").click();
-        await page2.locator("#key-submitter").fill(submitKey);
-        await page2.locator("#key-approver").fill(approverToken); // Same token for test
-        await page2.locator("#keys-save").click();
-        
-        // Approver 2 opens same ticket
-        await page2.locator("#open-ticket-id").fill(freshPending);
-        await page2.locator("#open-ticket-btn").click();
-        await page2.waitForTimeout(2000);
-        
-        // Verify claim button NOT visible (already claimed) or shows claimed by other
-        const claimBtn2 = page2.locator('[data-action="claim-ticket"]');
-        const isClaimed2 = await page2.locator('.badge.neutral:has-text("Claimed by")').isVisible().catch(() => false);
-        // Either claim button hidden or shows claimed
-        assert(!await claimBtn2.isVisible() || isClaimed2, "Second approver sees ticket as claimed");
-        
-        // Approver 1 releases claim
-        await page.locator('[data-action="release-claim"]').click();
-        await page.waitForTimeout(500);
-        
-        // Approver 2 refreshes and can now claim
-        await page2.locator("#queue-refresh").click();
-        await page2.waitForTimeout(1000);
-        const claimBtn2After = page2.locator('[data-action="claim-ticket"]');
-        // Should be able to claim now
-        // (We don't actually claim to keep test clean)
-        
-        await context2.close();
-        log("claim race", "concurrent claim test passed");
-      } else {
-        log("step", "concurrent claim test skipped (no fresh pending ticket)");
-      }
     }
 
     log("step", "API tester GET ticket");

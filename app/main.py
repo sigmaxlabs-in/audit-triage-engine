@@ -453,7 +453,21 @@ def get_ticket(
     finally:
         conn.close()
 
-    return {"ticket": ticket, "audit_events": audit_events}
+    claim_info = None
+    if ticket["status"] == "PENDING_APPROVAL":
+        claim = get_claim(redis_client, str(ticket["id"]))
+        if claim:
+            claim_info = {
+                "claimed_by": claim.claimed_by,
+                "claimed_at": claim.claimed_at,
+                "expires_at": claim.expires_at,
+                "sla_deadline": claim.sla_deadline,
+                "sla_status": claim.sla_status,
+            }
+
+    ticket_payload = dict(ticket)
+    ticket_payload["claim"] = claim_info
+    return {"ticket": ticket_payload, "audit_events": audit_events}
 
 
 @app.post("/v1/tickets/{ticket_id}/approve")

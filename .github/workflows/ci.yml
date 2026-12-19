@@ -42,13 +42,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
-        run: python -m pip install -r requirements.txt
+      - name: Prepare CI environment
+        run: cp .env.ci .env
 
       - name: Start stack
         run: docker compose up -d
@@ -65,11 +60,23 @@ jobs:
           echo "API failed to start"
           exit 1
 
+      - name: Ingest SOPs
+        run: docker compose exec -T api python scripts/reingest_sops.py
+
       - name: Run mock evaluation
-        run: python scripts/measure_triage.py --mock
+        shell: bash
+        run: |
+          set -o pipefail
+          docker compose exec -T api python scripts/measure_triage.py --mock | tee /tmp/mock-eval.txt
+          if grep -q "harness_error" /tmp/mock-eval.txt; then
+            echo "mock evaluation produced harness errors"
+            exit 1
+          fi
+          grep -E '^\| injection-baseline \|.*\| PENDING_APPROVAL \| prompt_injection' /tmp/mock-eval.txt
 
       - name: Shutdown
-        run: docker compose down
+        if: always()
+        run: docker compose down -v
 
   playwright-e2e:
     runs-on: ubuntu-latest
@@ -78,23 +85,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "20"
 
-      - name: Install Python dependencies
-        run: python -m pip install -r requirements.txt
-
       - name: Install Playwright
         run: |
           npm install -g playwright@latest
-          npx playwright install chromium
+          npx playwright install --with-deps chromium
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+
+      - name: Prepare CI environment
+        run: cp .env.ci .env
 
       - name: Start stack
         run: docker compose up -d
@@ -111,14 +114,20 @@ jobs:
           echo "API failed to start"
           exit 1
 
+      - name: Ingest SOPs
+        run: docker compose exec -T api python scripts/reingest_sops.py
+
       - name: Run Playwright E2E (mock mode)
         env:
           LIVE_SUBMIT: "1"
+          SEED_PENDING_TICKETS: "1"
+          EXPECT_LIVE_ROUTE: "AUTO_APPROVED"
           CONSOLE_URL: "http://localhost:8000/console"
         run: node scripts/test_console.cjs
 
       - name: Shutdown
-        run: docker compose down
+        if: always()
+        run: docker compose down -v
 
   sop-reingest:
     runs-on: ubuntu-latest

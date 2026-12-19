@@ -21,8 +21,9 @@ Regulated-operations teams get a fast intake API and an instant tracking ID; a b
 ### Proof at a glance
 
 - **Latest golden eval** ([`run_report_10.md`](evals/run_report_10.md), 2026-12-18): **20/20 schema**, **4/4 injection block**, **20/20 HITL routing**, **16/16 citation recall**; wall-clock p50 **5.267 s** / p95 **25.307 s**. The runner now supports `--trials` with Wilson 95% confidence intervals, false auto-approval count/rate, and per-case stability; the latest report is still a single-trial run.
-- **Offline checks:** 31/31 groups pass; **CI** green.
-- **Console end-to-end:** Playwright passed with 0 page errors; live submit `1cef4647-…` → `AUTO_APPROVED`, attestation-guarded approve `8fe8b322-…` → `EXECUTED` as `approver:Priya`, reject `049b3b2f-…` → `REJECTED`, queue reason/sort/min-age controls, audit JSON export verified ([`docs/console/README.md`](docs/console/README.md)).
+- **Offline checks:** 32/32 groups pass; **CI** green.
+- **CI gate:** offline checks + mock-mode evaluation + Playwright E2E run in CI against tracked dummy `.env.ci` values (`LLM_MOCK_MODE=1`, no secrets, no provider calls).
+- **Console end-to-end:** Playwright passed on a fresh `.env.ci` stack in deterministic mock mode with 0 page errors: live submit `79c5abc6-…` → `AUTO_APPROVED` in 4 s; seeded pending ticket `8923786c-…` → `EXECUTED` as `approver:Priya` (+1 audit event); claim auto-claim/release checked with two approvers (`Priya`/`Sam`); reject `6cc599ca-…` → `REJECTED`; audit JSON export had 6 events; queue reason/sort/min-age controls; mobile no overflow ([`docs/console/README.md`](docs/console/README.md), [`test-run-day6-mock.log`](docs/console/test-run-day6-mock.log)).
 - **Boundary:** 20 synthetic golden cases with single-run variance; earlier failed/variant runs are retained in `evals/`; no customer pilot has run; known limits are documented at the bottom and in [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md).
 
 ## Quickstart
@@ -48,7 +49,7 @@ Requirements: Docker Compose, curl, and a Groq and/or OpenRouter API key for tri
    ```
 4. Open the local demo console: **http://localhost:8000/console**
    - Click **API keys** and paste the submitter key and a per-user approver token from `APPROVER_TOKENS` (stored only in `sessionStorage`; never embedded in HTML).
-   - **Cases** submits a sample ticket; **API tester** exercises all seven endpoints; **Inspector** shows evidence, audit timeline, queue filters/sort, review attestation, and approve/reject actions.
+   - **Cases** submits a sample ticket; **API tester** exercises all ten endpoints; **Inspector** shows evidence, audit timeline, queue filters/sort, claim/release, review attestation, and approve/reject actions.
    - `/console` is an unauthenticated local demo — do not expose it to the internet without an access gate.
 
 ### Submit your first ticket (curl)
@@ -76,7 +77,7 @@ Full request/approval walkthrough: [Run locally](#run-locally) and [Pending list
 ### Test it yourself
 
 ```bash
-# 1) Offline checks — no provider calls, no secrets: 31/31 groups
+# 1) Offline checks — no provider calls, no secrets: 32/32 groups
 docker compose run --rm --no-deps -T api python scripts/check_triage.py
 
 # 2) Live golden eval gate — needs configured provider keys; 20 cases
@@ -84,10 +85,12 @@ docker compose run --rm --no-deps -T api python scripts/check_triage.py
 docker compose exec -T api python evals/run_evals.py
 
 # 3) Console end-to-end test — needs Playwright + Chrome resolvable; see docs/console/README.md
+#    CI-equivalent deterministic mode (stack started with .env.ci / LLM_MOCK_MODE=1):
+# LIVE_SUBMIT=1 SEED_PENDING_TICKETS=1 EXPECT_LIVE_ROUTE=AUTO_APPROVED node scripts/test_console.cjs
 node scripts/test_console.cjs
 ```
 
-Latest evidence: [`evals/run_report_10.md`](evals/run_report_10.md) · [`docs/console/test-run.log`](docs/console/test-run.log) · earlier eval reports in [`evals/`](evals/).
+Latest evidence: [`evals/run_report_10.md`](evals/run_report_10.md) · [`docs/console/test-run-day6-mock.log`](docs/console/test-run-day6-mock.log) · earlier logs/reports preserved in [`docs/console/`](docs/console/) and [`evals/`](evals/).
 
 ## How it works
 
@@ -180,7 +183,7 @@ curl --fail-with-body -sS -X POST \
 
 ### Demo console (local)
 
-Open `http://localhost:8000/console` for a calm three-tab page: **Cases** (all 20 golden cases, latest recorded run column, composer with a service dropdown and suggestion chips), **API tester** (all seven HTTP endpoints with examples, including the pending-approval list), and **Inspector** (Pending approvals queue with Refresh plus reason filter, sort, and min-age controls; decision, evidence used with a clear fallback for old tickets, cited SOPs, safety fields, routing reason/age, audit timeline, raw JSON, open-ticket lookup, Download audit JSON, review-attestation checkbox, and one-click approve/reject for `PENDING_APPROVAL`). The **API keys** panel has submitter key and a per-user approver token from `APPROVER_TOKENS` (stored in `sessionStorage`; the token identity is resolved server-side and audited, not asserted by a header), plus an explicit **Close** button (and **Esc** dismisses it).
+Open `http://localhost:8000/console` for a calm three-tab page: **Cases** (all 20 golden cases, latest recorded run column, composer with a service dropdown and suggestion chips), **API tester** (all ten HTTP endpoints with examples, including the pending-approval list, claim/release, and audit export), and **Inspector** (Pending approvals queue with Refresh plus reason filter, sort, and min-age controls; decision, evidence used with a clear fallback for old tickets, cited SOPs, safety fields, routing reason/age, audit timeline, raw JSON, open-ticket lookup, auto-claim/claim/release with SLA metadata, Download audit JSON, review-attestation checkbox, and one-click approve/reject for `PENDING_APPROVAL`). The **API keys** panel has submitter key and a per-user approver token from `APPROVER_TOKENS` (stored in `sessionStorage`; the token identity is resolved server-side and audited, not asserted by a header), plus an explicit **Close** button (and **Esc** dismisses it).
 
 - Click **API keys** and paste the submitter key and one approver token from `APPROVER_TOKENS`; they stay in this tab's `sessionStorage` and are never embedded in served HTML.
 - The page is an unauthenticated local demo (it only exposes synthetic cases and the latest report); Swagger at `/docs`, curl, and SQL remain the reference path.
@@ -197,8 +200,9 @@ Latest golden eval ([`run_report_10.md`](evals/run_report_10.md), 2026-12-18): *
 |---|---:|---|
 | Hybrid SOP retrieval | Recall@3: **10/10 (100%)**; top-3 results had unique SOP IDs in **10/10 queries**; keyword search uses OR tsquery terms so long noisy descriptions still retrieve the matching SOP in top-3 (offline Group 31) | `docker compose exec -T api python scripts/test_rag.py` |
 | SOP re-ingest & version stamp | **3/3 live checks**: stale chunk removed, unchanged re-run skips embedding/writes, `--check` exits 0 fresh / 1 stale; live ticket persisted `triage_result.sop_version` = 12-char `corpus_hash` prefix | `docker compose exec -T api python scripts/test_rag.py` |
-| Offline triage checker | **31/31 groups, exit 0** | `docker compose run --rm --no-deps -T api python scripts/check_triage.py` |
-| Demo console (`GET /console`) | Single-page Cases / API tester / Inspector; all 7 endpoints; pending-approval queue with Refresh + reason/sort/min-age controls; per-user approver token identity resolved server-side; review-attestation checkbox guards approve; evidence section with fallback for old tickets; audit JSON download; service dropdown; keys session-only with Close/Escape; no external assets. Final Playwright 2026-12-18: live submit `1cef4647-…` routed `AUTO_APPROVED` in 6 s; queue row opened `8fe8b322-…`, approve without attestation blocked, then `PENDING_APPROVAL → EXECUTED` (+1 audit event, actor `approver:Priya`, `review_attestation.reviewed_evidence=true`); reject `049b3b2f-…` with required reason audited; audit export had ticket + 6 events; 0 console/page errors; mobile 390px no page overflow ([`docs/console/README.md`](docs/console/README.md), [`test-run.log`](docs/console/test-run.log)) | `node scripts/test_console.cjs` (test-time Playwright; see `docs/console/README.md`) |
+| Offline triage checker | **32/32 groups, exit 0** | `docker compose run --rm --no-deps -T api python scripts/check_triage.py` |
+| Demo console (`GET /console`) | Single-page Cases / API tester / Inspector; 10 API-tester endpoints; pending-approval queue with Refresh + reason/sort/min-age controls; per-user approver token identity resolved server-side; review-attestation checkbox guards approve; evidence section with fallback for old tickets; audit JSON download; service dropdown; keys session-only with Close/Escape; no external assets. Final Playwright mock-mode fresh `.env.ci` run 2026-12-20: live submit `79c5abc6-…` routed `AUTO_APPROVED` in 4 s; seeded pending ticket `8923786c-…` approved `PENDING_APPROVAL → EXECUTED` (+1 audit event, actor `approver:Priya`, `review_attestation.reviewed_evidence=true`); claim auto-claim/release verified with `Priya` and second approver `Sam`; reject `6cc599ca-…` with required reason audited; audit export had ticket + 6 events; 0 console/page errors; mobile 390px no page overflow ([`docs/console/README.md`](docs/console/README.md), [`test-run-day6-mock.log`](docs/console/test-run-day6-mock.log)) | `node scripts/test_console.cjs` (test-time Playwright; see `docs/console/README.md`) |
+| CI mock-mode eval + Playwright E2E | `.env.ci` copied to `.env`; SOP ingest; `measure_triage.py --mock` asserted free of `harness_error` with injection row blocked; fresh-stack Playwright seeds pending tickets, requires live route `AUTO_APPROVED`, approve/reject/claim/export/mobile; `LLM_MOCK_MODE` fails closed when `ENV=prod` (offline Group 32) | GitHub Actions `mock-eval` + `playwright-e2e` jobs |
 | Indexed SOP chunks | **20** | `docker compose exec -T db psql -U postgres -d triage -c "SELECT COUNT(*) FROM sop_chunks;"` |
 | Embedding dimensions | **384** | `docker compose exec -T db psql -U postgres -d triage -c "SELECT MIN(vector_dims(embedding)), MAX(vector_dims(embedding)) FROM sop_chunks WHERE embedding IS NOT NULL;"` |
 | Hybrid ranking | pgvector cosine + PostgreSQL `ts_rank` full-text ranking combined with reciprocal-rank fusion (not BM25 proper) | `grep -nE "embedding <=>|ts_rank|rrf_score" app/rag.py` |
@@ -212,7 +216,7 @@ Latest golden eval ([`run_report_10.md`](evals/run_report_10.md), 2026-12-18): *
 | Golden eval gate | Implemented: 20-case suite, runner, offline checks, optional `--trials` with Wilson 95% CIs, false auto-approval count/rate, and per-case stability. Latest recorded single-trial run: `run_report_10.md` (2026-12-18, after adding `in_scope`): **20/20 schema (100%), 4/4 injection, 20/20 HITL (100%), 16/16 citation (100%)**, p50 5.267 s / p95 25.307 s; all four gates PASS. Prior `run_report_9.md` (2026-12-17) failed schema at 19/20 (`routine-105` timed out at 300 s in the provider tail); `run_report_8.md` passed gates but auto-approved `out_of_scope-1`; `run_report_7.md` failed HITL at 18/20 (`routine-108` low confidence + `out_of_scope-1`). Earlier `run_report_5.md`/`6.md` failed under provider rate limits/fallback; all reports retained in `evals/`. | `docker compose exec -T api python evals/run_evals.py` (optional `--trials 3`) |
 | Approval endpoints | Per-user `APPROVER_TOKENS` (`Name:token,...`) resolve to a configured actor name; shared approver key and caller-asserted actor header removed. Approve requires JSON `reviewed_evidence: true` (optional `note`/`reviewed_citations`); reject requires non-empty `reason`. 403/404/409/422 guards verified. Audit rows `PENDING_APPROVAL → EXECUTED / REJECTED` store `actor=approver:<name>`, `actor_id`, and `review_attestation`. Live proof: `approver:Priya` on `8fe8b322-…`; token possession is authentication, not SSO/MFA/e-signature. | `curl -X POST .../approve -H "X-API-Key: $APPROVER_TOKEN" -H 'Content-Type: application/json' -d '{"note":"...","reviewed_evidence":true}'` |
 | Burst intake latency | p50 37.3 ms, max 47.2 ms (n=15, `evals/burst_report.md`); max < 100 ms ⇒ p95 < 100 ms without extrapolation | `docker compose exec -T api python scripts/burst_test.py` |
-| CI offline gate | Python 3.12 · `scripts/check_triage.py` · 31/31 groups · proven to fail the build (commit `2e36aa7`, reverted `835e975`) | GitHub Actions tab |
+| CI offline gate | Python 3.12 · `scripts/check_triage.py` · 32/32 groups · proven to fail the build (commit `2e36aa7`, reverted `835e975`) | GitHub Actions tab |
 
 The measured results above are from the current local dataset and test script; they are not a guarantee of production performance or quality on other data.
 The API runs `init_db()` during startup; it performs schema/migration writes and is separate from this rolled-back reproduction command.
@@ -220,7 +224,8 @@ The API runs `init_db()` during startup; it performs schema/migration writes and
 ### CI offline gate
 
 CI runs the offline gate on every push and fails the build on error; merge blocking is not enforced (branch protection not enabled). CI runs no secrets and makes no provider calls — the golden eval gate is deliberately excluded because it needs a live API key and quota; it is invoked manually (`evals/run_evals.py`). CI caught a hardcoded `/app` path in the golden-case checks that every local container run masked (fixed in `02acbbb`).
-Caching was evaluated and deliberately not added: the measured run is ~21 s, so caching pip and the fastembed model would save ~10 s at the cost of workflow YAML maintenance.
+
+The `mock-eval` and `playwright-e2e` jobs copy `.env.ci` (dummy local-only credentials plus `LLM_MOCK_MODE=1`) to `.env`, start the compose stack, and run `scripts/reingest_sops.py` before testing. `mock-eval` runs `scripts/measure_triage.py --mock` inside the `api` container and fails on `harness_error` rows or an unblocked injection row; `playwright-e2e` runs `scripts/test_console.cjs` with `LIVE_SUBMIT=1`, `SEED_PENDING_TICKETS=1`, and `EXPECT_LIVE_ROUTE=AUTO_APPROVED`, covering live routing, approve, reject, claim/release, audit export, and mobile layout. `LLM_MOCK_MODE` returns deterministic schema-valid decisions only outside `ENV=prod` and raises a configuration error in prod. Caching for the original offline job was evaluated and deliberately not added: that job's measured run is ~21 s, so caching pip and the fastembed model would save ~10 s at the cost of workflow YAML maintenance. The mock-eval and playwright-e2e jobs each start a fresh compose stack with an isolated database, so a clean image build adds setup time. Verified locally against a fresh compose project using `.env.ci`: SOP ingest embedded 20 chunks, mock eval showed the blocked injection row, and the full Playwright flow passed (`ok: true`) with no provider calls.
 
 ### Day 16 live-provider measurements
 
@@ -246,7 +251,7 @@ Run the opt-in measurement with `docker compose exec -T api python scripts/measu
 ### Parked findings — Day 17/18/20
 
 - **Approval lifecycle:** The worker routes to `AUTO_APPROVED` or `PENDING_APPROVAL` with an audited reason. `POST /v1/tickets/{id}/approve` and `POST /v1/tickets/{id}/reject` authenticate per-user tokens from `APPROVER_TOKENS` (`Name:token,...`), resolve the token to the configured actor name, require `reviewed_evidence: true` on approve (optional `reviewed_citations`), require a non-empty `reason` on reject, and enforce 403/404/409/422 guards. Audit rows record `actor=approver:<name>`, `actor_id`, and `review_attestation`. Static per-user bearer tokens are stronger than one shared key but are not SSO, MFA, or an e-signature; token sharing/rotation and two-person approval remain gaps.
-- **Queue recovery (Day 21/24):** The worker defers `llm_rate_limited` tickets using a Redis sorted set and `Retry-After` (60 seconds if the header is absent), then routes to approval after three deferrals. `BLMOVE` moves each ID from `triage_queue` to `triage_processing`; the worker `LREM`s it only after `process_ticket` returns. A mid-processing crash leaves the ID on the processing list; once a worker is running again, the 60-second sweep requeues stale non-terminal work after the five-minute stale threshold (up to roughly six minutes from last activity). If processing committed before the worker stopped, a running sweep removes the terminal entry within 60 seconds, or the startup sweep removes it after restart. Already-queued IDs are not duplicated. Redelivery can repeat provider calls, while terminal-state checks make completed-ticket delivery a no-op. Recovery pauses while the worker is down; this is at-least-once delivery, not exactly-once. A Redis heartbeat (`worker:heartbeat`, TTL 180 s) plus `worker_heartbeat_timestamp_seconds`, `worker_queue_depth`, and `worker_processing_depth` gauges make worker liveness/backlog visible; local Prometheus rules alert on missing/stale heartbeat, queue backlog, and abandonment, but there is no Alertmanager/paging integration. The queue list supports `reason`, `min_age_seconds`, and `sort=newest|oldest|severity` and returns `routing_reason`/`age_seconds`; there is still no claim/locking or assignment.
+- **Queue recovery (Day 21/24):** The worker defers `llm_rate_limited` tickets using a Redis sorted set and `Retry-After` (60 seconds if the header is absent), then routes to approval after three deferrals. `BLMOVE` moves each ID from `triage_queue` to `triage_processing`; the worker `LREM`s it only after `process_ticket` returns. A mid-processing crash leaves the ID on the processing list; once a worker is running again, the 60-second sweep requeues stale non-terminal work after the five-minute stale threshold (up to roughly six minutes from last activity). If processing committed before the worker stopped, a running sweep removes the terminal entry within 60 seconds, or the startup sweep removes it after restart. Already-queued IDs are not duplicated. Redelivery can repeat provider calls, while terminal-state checks make completed-ticket delivery a no-op. Recovery pauses while the worker is down; this is at-least-once delivery, not exactly-once. A Redis heartbeat (`worker:heartbeat`, TTL 180 s) plus `worker_heartbeat_timestamp_seconds`, `worker_queue_depth`, and `worker_processing_depth` gauges make worker liveness/backlog visible; local Prometheus rules alert on missing/stale heartbeat, queue backlog, and abandonment, but there is no Alertmanager/paging integration. The queue list supports `reason`, `min_age_seconds`, and `sort=newest|oldest|severity` and returns `routing_reason`/`age_seconds`; claim/release endpoints use Redis with TTL/SLA metadata, and both list and GET ticket responses expose current claim info. There is no assignment or notification workflow.
 - **Severity consistency (Day 20):** Severity has been phrasing-sensitive for the same 9 °C excursion (MEDIUM vs HIGH). `temperature=0` addresses sampling variation; paired golden cases should also supply duration so the remaining policy ambiguity is tested consistently.
 
 </details>
@@ -272,7 +277,7 @@ Full rationale: [docs/ENGINEERING_NOTES.md#design-decisions](docs/ENGINEERING_NO
 - Automatic SOP re-ingest scheduling (watcher/cron/CI); `scripts/reingest_sops.py` is the plug point, and nothing runs automatically today.
 - Authenticated/public hosting of `/console`: it is an unauthenticated local demo page and has no front-door login of its own; only the API calls it makes are key-protected.
 - Execution of `AUTO_APPROVED` tickets: `EXECUTED` is an FSM terminal for human approval only. `AUTO_APPROVED` tickets have no side effect to perform and are not transitioned further.
-- SSO/OIDC, MFA, e-signatures, two-person approval, queue claim/locking, hosted staging, and real ITSM/pilot integrations; static per-user tokens and the review checkbox are the current local boundary (see [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md)).
+- SSO/OIDC, MFA, e-signatures, two-person approval, queue assignment/notifications, hosted staging, and real ITSM/pilot integrations; static per-user tokens, Redis TTL claims, and the review checkbox are the current local boundary (see [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md)).
 
 These are roadmap items, not capabilities claimed by the current implementation.
 
@@ -281,7 +286,7 @@ These are roadmap items, not capabilities claimed by the current implementation.
 - Local prototype evaluated on **20 synthetic golden cases** with single-run provider variance; not production or compliance-certified.
 - **Approver tokens are static per-user bearer secrets**, not SSO, MFA, or e-signatures; possession authenticates as the configured name, tokens can be shared, and rotation/two-person approval are manual/absent.
 - **Out-of-scope handling combines a deterministic service allowlist/admin deny policy with the model's `in_scope` flag**; injection/PII masking remain pattern-based with documented gaps; keyword retrieval now uses OR terms for long descriptions, but retrieval near-ties can still omit the best SOP.
-- **Worker liveness alerts are local Prometheus rules only** (no Alertmanager/paging), and the queue has no claim/locking or assignment; two approvers can race and one receives 409.
+- **Worker liveness alerts are local Prometheus rules only** (no Alertmanager/paging), and the queue has no assignment/notifications; claim/release uses Redis TTLs, and approve/reject still return 409 on a race.
 - **Optional paid fallback sends masked ticket/context data to a configured OpenAI-compatible provider** when enabled; it is off unless `PAID_LLM_*` is set.
 - **`mcp_ro` is application-path hardening**, not protection from the API/worker superuser or a DBA.
 - **`/console` is an unauthenticated local demo**; do not expose it publicly without an access gate.

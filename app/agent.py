@@ -311,13 +311,110 @@ def _paid_fallback_config() -> tuple[str, str, str, float] | None:
     return api_url, api_key, model, timeout
 
 
+def _llm_mock_mode_enabled() -> bool:
+    """Test/CI-only deterministic LLM mode; never allowed when ENV=prod."""
+    flag = os.getenv("LLM_MOCK_MODE", "").strip().lower()
+    if flag not in {"1", "true", "yes", "on"}:
+        return False
+    env = os.getenv("ENV", "dev").strip().lower()
+    if env in {"prod", "production"}:
+        raise LLMConfigurationError(
+            "LLM_MOCK_MODE is not allowed when ENV=prod"
+        )
+    return True
+
+
+def _mock_llm_response(messages: list[dict[str, str]]) -> str:
+    """Return a deterministic schema-valid decision from the triage request."""
+    payload: dict[str, Any] | None = None
+    for message in messages:
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if not isinstance(content, str):
+            continue
+        try:
+            candidate = json.loads(content)
+        except (JSONDecodeError, TypeError):
+            continue
+        if isinstance(candidate, dict) and "ticket" in candidate and "context" in candidate:
+            payload = candidate
+            break
+    if payload is None:
+        raise LLMConfigurationError(
+            "LLM_MOCK_MODE expected a triage JSON payload"
+        )
+
+    ticket = payload.get("ticket") if isinstance(payload.get("ticket"), dict) else {}
+    context = payload.get("context") if isinstance(payload.get("context"), dict) else {}
+    description = str(ticket.get("description") or "")
+    service_name = str(ticket.get("service_name") or "")
+    description_lower = description.lower()
+
+    high_risk_keywords = (
+        "excursion",
+        "contamination",
+        "critical",
+        "sterility",
+        "data integrity",
+        "vendor audit",
+        "temperature",
+        "degrees",
+        "freezer",
+        "cold storage",
+        "product integrity",
+        "breach",
+    )
+    if any(keyword in description_lower for keyword in high_risk_keywords):
+        severity = "CRITICAL" if "critical" in description_lower else "HIGH"
+        confidence_score = 0.85
+        recommended_action = "Review evidence and approve or reject"
+    else:
+        severity = "LOW"
+        confidence_score = 0.95
+        recommended_action = "Auto-approve routine request"
+
+    cited_sop_ids: list[str] = []
+    matches = context.get("sop_matches")
+    if isinstance(matches, list):
+        for chunk in matches:
+            if not isinstance(chunk, dict):
+                continue
+            sop_id = chunk.get("sop_id")
+            if isinstance(sop_id, str) and sop_id.strip():
+                normalized = sop_id.strip()
+                if normalized not in cited_sop_ids:
+                    cited_sop_ids.append(normalized)
+    if cited_sop_ids:
+        cited_sop_ids = cited_sop_ids[:1]
+
+    decision = {
+        "category": service_name.strip() or "general",
+        "severity": severity,
+        "cited_sop_ids": cited_sop_ids,
+        "reasoning": (
+            "Deterministic mock decision for "
+            f"{service_name.strip() or 'unknown service'}."
+        ),
+        "recommended_action": recommended_action,
+        "confidence_score": confidence_score,
+        "in_scope": True,
+    }
+    return json.dumps(decision, ensure_ascii=False)
+
+
 def call_llm(messages: list[dict[str, str]]) -> str:
     """Call primary Groq, then free OpenRouter, then optional paid fallback.
 
     Each provider is guarded by a circuit breaker. When a provider's breaker
     is open, calls to that provider are skipped and the chain moves to the
     next fallback. Breakers reset after a cooldown period or on success.
+    When LLM_MOCK_MODE is enabled outside prod, returns a deterministic local
+    decision without making provider calls.
     """
+    if _llm_mock_mode_enabled():
+        return _mock_llm_response(messages)
+
     primary_exc: LLMTransportError | LLMConfigurationError
 
     # --- Primary: Groq ---
