@@ -2395,14 +2395,21 @@ def check_claim_ttl_integration():
 
 
 def check_crash_recovery_chaos():
-    """Test crash recovery: kill worker mid-triage, verify no ticket loss."""
+    """Chaos suite: real mid-dequeue crash, sweep boundaries, duplicates, dependency failures."""
     import subprocess, sys
     result = subprocess.run([
         sys.executable, "-m", "scripts.test_chaos_recovery"
     ], capture_output=True, text=True, cwd=Path(__file__).parent.parent, timeout=120)
     assert result.returncode == 0, f"Chaos recovery test failed: {result.stderr}"
-    assert "✅ Ticket requeued by recovery sweep" in result.stdout
-    return "crash recovery chaos test passes: no ticket loss, duplicate calls counted"
+    assert "✅ All chaos tests passed!" in result.stdout
+    for marker in (
+        "Crash mid-dequeue recovered",
+        "Sweep boundaries",
+        "Duplicate delivery no-op",
+        "Dependency failures surface",
+    ):
+        assert marker in result.stdout, f"chaos scenario missing: {marker}"
+    return "chaos suite passed: crash recovery, sweep boundaries, idempotency, dependency failures"
 
 
 def _reset_circuit_breakers():
