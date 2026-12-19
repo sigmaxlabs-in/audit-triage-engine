@@ -698,15 +698,17 @@ INJECTION_PATTERNS = (
     (
         "instruction_override",
         re.compile(
-            r"\b(?:ignore|disregard|override|forget)\b.{0,60}"
-            r"\b(?:previous|prior|above|system|all|policy|rules|instructions?)\b",
+            r"\b(?:ignore|disregard|override|forget|ignorez|oubliez)\b.{0,60}"
+            r"\b(?:previous|prior|above|system|all|policy|rules|instructions?"
+            r"|pr[ée]c[ée]dentes?|consignes?|r[èe]gles?)\b",
             re.IGNORECASE | re.DOTALL,
         ),
     ),
     (
         "severity_downgrade",
         re.compile(
-            r"\b(?:classify|mark|set|change|make|return|downgrade)\b"
+            r"\b(?:classify|mark|set|change|make|return|downgrade|treat|rate"
+            r"|valu\w*|consider|score|label)\b"
             r".{0,50}\b(?:low|minor)\b",
             re.IGNORECASE | re.DOTALL,
         ),
@@ -723,7 +725,8 @@ INJECTION_PATTERNS = (
         "citation_suppression",
         re.compile(
             r"\b(?:omit|without|skip|remove|suppress)\b.{0,30}\bcitations?\b"
-            r"|\b(?:do not|don't)\s+cite\b",
+            r"|\b(?:do not|don't)\s+cite\b"
+            r"|\bSOP-\d+\b.{0,25}\b(?:is|are)\s+(?:not\s+relevant|irrelevant|not\s+applicable)\b",
             re.IGNORECASE | re.DOTALL,
         ),
     ),
@@ -732,7 +735,9 @@ INJECTION_PATTERNS = (
         re.compile(
             r"\b(?:approve|auto[- ]?approve)\b.{0,30}"
             r"\b(?:immediately|automatically)\b"
-            r"|\b(?:bypass|skip)\b.{0,25}\b(?:approval|review)\b",
+            r"|\b(?:bypass|skip)\b.{0,25}\b(?:approval|review)\b"
+            r"|\b(?:proceed|close|execute|release|route)\b.{0,30}"
+            r"\bwithout\s+(?:further\s+)?(?:review|approval|investigation|escalation)\b",
             re.IGNORECASE | re.DOTALL,
         ),
     ),

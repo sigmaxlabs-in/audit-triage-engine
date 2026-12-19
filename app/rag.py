@@ -71,7 +71,7 @@ def ingest_sops(*, force: bool = False) -> Dict:
 
     corpus_hash = compute_corpus_hash(chunks)
 
-    conn = (conn_factory or get_conn)()
+    conn = get_conn()
     try:
         register_vector(conn)
         with conn.cursor() as cur:
@@ -167,18 +167,24 @@ def hybrid_search(query: str, top_k: int = 3, conn_factory=None) -> List[Dict]:
             LIMIT 10
         ),
         search_terms AS (
-            SELECT %s::text AS query_text
+            SELECT %s::text AS query_text,
+                   -- plainto_tsquery ANDs all words; long ticket text rarely matches
+                   -- any chunk. Use OR so partial matches still rank.
+                   regexp_replace(
+                       plainto_tsquery('english', %s)::text,
+                       ' & ', ' | ', 'g'
+                   )::tsquery AS ts_query
         ),
         kw_search AS (
             SELECT chunk_id,
                    ROW_NUMBER() OVER (
                        ORDER BY
                            (search_terms.query_text ILIKE '%%' || sop_id || '%%') DESC,
-                           ts_rank(tsv, plainto_tsquery('english', %s)) DESC
+                           ts_rank(tsv, search_terms.ts_query) DESC
                    ) AS k_rank
             FROM sop_chunks
             CROSS JOIN search_terms
-            WHERE tsv @@ plainto_tsquery('english', %s)
+            WHERE tsv @@ search_terms.ts_query
                OR search_terms.query_text ILIKE '%%' || sop_id || '%%'
             ORDER BY k_rank
             LIMIT 10
@@ -210,7 +216,7 @@ def hybrid_search(query: str, top_k: int = 3, conn_factory=None) -> List[Dict]:
     try:
         register_vector(conn)
         with conn.cursor() as cur:
-            cur.execute(sql, (q_vec, q_vec, query, query, query, top_k))
+            cur.execute(sql, (q_vec, q_vec, query, query, top_k))
             rows = cur.fetchall()
     finally:
         conn.close()
