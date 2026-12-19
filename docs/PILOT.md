@@ -91,7 +91,7 @@ The pilot does **not** include:
 - Executing actions after `AUTO_APPROVED`; `AUTO_APPROVED` is terminal and has no side effect today.
 - Public hosted console, staging environment, or multi-user deployment. `/console` is an unauthenticated local demo page; public hosting needs an access gate.
 - New runtime dependencies or a framework rewrite; the stack stays Python 3.12, FastAPI, Pydantic V2, Postgres 16 + pgvector, Redis 7, MCP SDK `MCPServer`, fastembed, prometheus-client, Docker Compose.
-- Automatic SOP re-ingest scheduling, Alertmanager/paging/on-call integration, and CI branch protection; `scripts/reingest_sops.py` is the plug point, worker heartbeat and local Prometheus alert rules exist but have no pager destination, and CI protections are owner/ops actions.
+- Alertmanager/paging/on-call integration and CI branch protection; `scripts/reingest_sops.py` is the plug point, worker heartbeat and local Prometheus alert rules exist but have no pager destination, CI protections are owner/ops actions, and the SOP re-ingest workflow validates ingest on a fresh ephemeral Postgres without syncing a persistent deployment.
 
 ## 6. Integration roadmap
 
@@ -99,7 +99,7 @@ The pilot does **not** include:
 2. **Intake connectors:** add signed webhook/connector adapters for one existing channel (e.g., ServiceNow/Jira or email/Slack) that map into `POST /v1/tickets` with an `Idempotency-Key`; keep the API as the source of truth and add delivery retries/dead-letter handling.
 3. **Verified identity and approval workflow:** replace static `APPROVER_TOKENS` with OIDC/SSO subject claims, role mapping, MFA, and token rotation/revocation; add e-signature/approval evidence if required, a two-person approval policy for high-risk actions, queue assignment/fair distribution, notifications, and SLA escalation for the pending queue.
 4. **Execution and records:** add a controlled adapter to execute approved actions in the downstream system only after human `EXECUTED` (or explicitly approved policy), plus retention/deletion policy and auditor export packaging.
-5. **Quality and scale:** build a larger held-out/real-ticket evaluation set with multi-trial runs (`evals/run_evals.py --trials`) and an approver feedback loop; track prompt/model provenance across provider failover (including the optional paid fallback and its data-processing boundary); add retrieval-relevance hardening, PII minimization at the contract boundary, automatic SOP re-ingest scheduling, Alertmanager/paging integration for the local worker alert rules, and CI branch protection.
+5. **Quality and scale:** build a larger held-out/real-ticket evaluation set with multi-trial runs (`evals/run_evals.py --trials`) and an approver feedback loop; track prompt/model provenance across provider failover (including the optional paid fallback and its data-processing boundary); add retrieval-relevance hardening, PII minimization at the contract boundary, Alertmanager/paging integration for the local worker alert rules, and CI branch protection.
 
 ## 7. Proposed pilot decision gate (agree before start)
 

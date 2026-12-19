@@ -258,7 +258,7 @@ Run the opt-in measurement with `docker compose exec -T api python scripts/measu
 
 ## SOP updates
 
-Manual only: `docker compose exec -T api python scripts/reingest_sops.py` syncs `docs/sops/*.md`; `--check` reports freshness without writing. No watcher, cron job, or CI ingest step is implemented yet. Automation seam and deployment shapes: [docs/ENGINEERING_NOTES.md#sop-updates-and-automation-seam](docs/ENGINEERING_NOTES.md#sop-updates-and-automation-seam).
+Local/manual: `docker compose exec -T api python scripts/reingest_sops.py` syncs `docs/sops/*.md`; `--check` reports freshness without writing. CI: the dedicated [`.github/workflows/sop-reingest.yml`](.github/workflows/sop-reingest.yml) workflow copies `.env.ci` to `.env`, starts a fresh ephemeral Postgres, initializes the database schema, and runs the ingest plus `--check` on pushes touching `docs/sops/**` and on demand. No persistent/deployed DB sync, watcher, or cron schedule exists; the manual command remains the local plug point. Automation seam and deployment shapes: [docs/ENGINEERING_NOTES.md#sop-updates-and-automation-seam](docs/ENGINEERING_NOTES.md#sop-updates-and-automation-seam).
 
 ## Design choices
 
@@ -274,7 +274,7 @@ Full rationale: [docs/ENGINEERING_NOTES.md#design-decisions](docs/ENGINEERING_NO
 
 ## Deliberately not implemented yet
 
-- Automatic SOP re-ingest scheduling (watcher/cron/CI); `scripts/reingest_sops.py` is the plug point, and nothing runs automatically today.
+- Persistent/deployed SOP re-ingest sync (watcher/cron/deploy trigger); `scripts/reingest_sops.py` is the plug point, and no persistent deployment sync exists.
 - Authenticated/public hosting of `/console`: it is an unauthenticated local demo page and has no front-door login of its own; only the API calls it makes are key-protected.
 - Execution of `AUTO_APPROVED` tickets: `EXECUTED` is an FSM terminal for human approval only. `AUTO_APPROVED` tickets have no side effect to perform and are not transitioned further.
 - SSO/OIDC, MFA, e-signatures, two-person approval, queue assignment/notifications, hosted staging, and real ITSM/pilot integrations; static per-user tokens, Redis TTL claims, and the review checkbox are the current local boundary (see [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md)).

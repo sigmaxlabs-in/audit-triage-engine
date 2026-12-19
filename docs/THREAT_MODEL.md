@@ -1,6 +1,6 @@
 # Threat Model — Audit-Ready Agentic Intake & Triage Engine
 
-**Status:** local prototype threat model, updated 2026-12-19 (Day 6 mock-mode CI and claim check). This is an engineering working document, not a certification, penetration test, or compliance attestation. No customer pilot or third-party security assessment has run.
+**Status:** local prototype threat model, updated 2026-12-20 (Day 6 mock-mode CI and claim check; Day 7 SOP re-ingest CI workflow). This is an engineering working document, not a certification, penetration test, or compliance attestation. No customer pilot or third-party security assessment has run.
 
 ## 1. System scope and assumptions
 
@@ -11,7 +11,7 @@ In scope:
 
 Key assumptions and deployment boundaries:
 
-- `.env` and runtime secrets are local, gitignored, and never served by `/console` or embedded in HTML. `.env.ci` is tracked for CI with dummy non-secret credentials only and sets `LLM_MOCK_MODE=1`; `LLM_MOCK_MODE` is refused when `ENV=prod` or `production` and makes no provider calls. Production would need a secret manager and rotation/revocation procedure.
+- `.env` and runtime secrets are local, gitignored, and never served by `/console` or embedded in HTML. `.env.ci` is tracked for CI with dummy non-secret credentials only and sets `LLM_MOCK_MODE=1`; `LLM_MOCK_MODE` is refused when `ENV=prod` or `production` and makes no provider calls. The SOP re-ingest CI workflow (`.github/workflows/sop-reingest.yml`) also copies `.env.ci` to `.env`, starts a fresh ephemeral Postgres, initializes the database schema, runs `scripts/reingest_sops.py`, and requires `scripts/reingest_sops.py --check` to report `fresh`; it reads tracked SOP files and dummy credentials only, touches no production DB secrets, and is cleaned up with `docker compose down -v`. Production would need a secret manager and rotation/revocation procedure.
 - The API/worker Postgres role (`DATABASE_URL`) is trusted application infrastructure. `mcp_ro` is least-privilege hardening for the MCP tool path, not protection from a DBA or superuser.
 - `/console` is an **unauthenticated local demo page**. It exposes only synthetic fixtures and the latest eval report, and all mutating calls still require API credentials, but it must sit behind an access gate if ever hosted.
 - Free/paid LLM providers are external processors. Only masked ticket/context data is sent; the provider boundary and retention terms are not certified by this repo.
@@ -131,4 +131,4 @@ flowchart LR
 
 ## 7. Review triggers
 
-Re-review this threat model when any of the following changes: authentication/identity model, approval policy, external provider configuration (especially enabling paid fallback), `/console` hosting/access, queue semantics, audit storage/retention, SOP ingestion automation, or before any customer pilot or production deployment.
+Re-review this threat model when any of the following changes: authentication/identity model, approval policy, external provider configuration (especially enabling paid fallback), `/console` hosting/access, queue semantics, audit storage/retention, SOP ingestion automation (including its CI workflow), or before any customer pilot or production deployment.

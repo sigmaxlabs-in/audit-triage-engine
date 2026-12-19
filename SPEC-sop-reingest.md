@@ -49,17 +49,17 @@ Offline checker:     docker compose run --rm --no-deps -T api python scripts/che
 - `scripts/reingest_sops.py` — thin CLI wrapping `ingest_sops` / `--check`; argparse, JSON line to stdout, exit codes 0/1/2. The automation contract: a future watcher, cron container, or CI job only needs to call this script and inspect exit code + JSON.
 - `workers/triage_worker.py` — stamp `triage_data["sop_version"]` where triage data is persisted, not inside `triage_and_route` (keeps existing offline worker tests DB-free).
 - `scripts/test_rag.py` — live checks listed in criterion 7.
-- `README.md` — Run locally step 3, Decisions bullet, and a short "Future triggers (not implemented): watcher / cron / CI call `scripts/reingest_sops.py`; safe because idempotent + advisory-locked" note.
+- `README.md` — Run locally step 3, Decisions bullet, and a note about the CI workflow (`.github/workflows/sop-reingest.yml` runs the ingest plus `--check` against a fresh ephemeral Postgres; persistent/deployed sync is not built).
 
 ## Automation contract (accommodation only — no scheduler built)
 
-This spec builds the *plug point*, not the automation. Any future trigger uses the same script:
+This spec builds the *plug point*; CI validation is provided by `.github/workflows/sop-reingest.yml` (fresh ephemeral Postgres), but no scheduler or persistent deploy sync is built. Future triggers use the same script:
 
 | Trigger (future) | How it plugs in |
 |---|---|
 | File watcher / worker container | On `docs/sops/**` change (or poll every N s), call `python scripts/reingest_sops.py`; log the JSON line |
 | Cron / systemd timer | Same command per schedule; `--check` exit 1 can drive an alert instead of ingesting |
-| CI / deploy step | Run `--check` as a gate, then `python scripts/reingest_sops.py` after merge; needs a reachable Postgres (CI is offline today) |
+| CI / deploy step | Reviewed `docs/sops/**` merge → `.github/workflows/sop-reingest.yml` starts a fresh ephemeral Postgres (via `.env.ci`), initializes the database schema via `app.db.init_db`, runs `scripts/reingest_sops.py`, then requires `scripts/reingest_sops.py --check` to report `fresh`; persistent deploy sync is not built |
 | Health probe | `--check` exit code is a ready-made freshness signal for a future Prometheus exporter |
 
 Why the seam is safe for automation: idempotent (unchanged files → no embed, no writes), advisory-locked (no interleaving), non-zero exit on error, machine-readable JSON summary, version row gives a timestamp of every real change.
@@ -70,7 +70,7 @@ Why the seam is safe for automation: idempotent (unchanged files → no embed, n
 |---|---|
 | Watcher sidecar | Compose service using the same image, `env_file: .env`, `docs/sops` mounted, command polls `--check` and runs sync only on exit 1 |
 | Cron / systemd timer / Kubernetes CronJob | Run `scripts/reingest_sops.py` per schedule; `--check` can be used in alert-only mode |
-| CI / deploy step | Reviewed `docs/sops/**` merge → deploy job runs the script against the deployed DB (GitHub Actions CI stays offline today) |
+| CI / deploy step | Persistent/deployed sync (deploy job against the deployed DB) is not built; only the ephemeral CI validation workflow above exists |
 | Queue-based ingest worker | Calls `ingest_sops(force=False)` directly; advisory lock keeps it safe beside manual runs |
 
 Gotchas: a file watcher only sees edits inside its own container (bind mount in dev, redeploy in prod); there is no staleness metric yet (`--check` exit code is the raw signal); forgetting to sync leaves old SOP text in the DB until `--check` or a sync runs.
@@ -112,3 +112,7 @@ with conn.cursor() as cur:
 1. `triage_result.sop_version` = 12-char prefix; full hash in `sop_versions`.
 2. Version row only when the corpus hash changes or `--force` (changed from earlier append-per-run draft because skip-if-unchanged is now the default).
 3. Handbook scope = Part 2A ingest lesson + Part 3 run steps.
+
+## Amendment (Day 7, 2026-12-20)
+
+The automation-contract and deployment-shapes rows above were updated for the Day 7 CI workflow: `.github/workflows/sop-reingest.yml` (push paths `docs/sops/**`, plus `workflow_dispatch`) copies `.env.ci` to `.env`, starts a fresh ephemeral Postgres, builds the api image, initializes the database schema via `app.db.init_db`, runs `python scripts/reingest_sops.py`, then requires `python scripts/reingest_sops.py --check` to report `fresh`, and cleans up with `docker compose down -v` (`if: always()`). No persistent/deployed DB sync, watcher, cron, or deploy trigger was added; the manual command remains the local plug point.

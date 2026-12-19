@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import httpx
+import yaml
 from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -2652,6 +2653,89 @@ def check_ci_mock_workflow_configuration():
     return ".env.ci + CI workflow mock mode, SOP ingest, and Playwright gate wired"
 
 
+def check_day7_sop_reingest_workflow():
+    """sop-reingest workflow is the single SOP re-ingest workflow (contract)."""
+    root = Path(__file__).resolve().parents[1]
+    data = yaml.safe_load((root / ".github/workflows/sop-reingest.yml").read_text())
+    triggers = data.get("on") or data.get(True)
+    assert triggers is not None, "sop-reingest workflow has no trigger config"
+    push = triggers.get("push") or {}
+    assert "docs/sops/**" in push.get("paths", []), f"push paths wrong: {push.get('paths')}"
+    assert "workflow_dispatch" in triggers, "workflow_dispatch missing"
+    assert data.get("permissions") == {"contents": "read"}, f"permissions wrong: {data.get('permissions')}"
+    jobs = data.get("jobs") or {}
+    assert "reingest" in jobs, "reingest job missing"
+    steps = jobs["reingest"].get("steps") or []
+    runs = [s.get("run", "") for s in steps if "run" in s]
+    assert any("cp .env.ci .env" in r for r in runs), "cp .env.ci .env step missing"
+    assert any("docker compose up -d db" in r for r in runs), "db start step missing"
+    assert any("pg_isready" in r for r in runs), "pg_isready wait step missing"
+    assert any("docker compose build api" in r for r in runs), "api build step missing"
+    assert any("init_db" in r for r in runs), "database schema init step missing"
+    assert any("docker compose run --rm --no-deps api python scripts/reingest_sops.py" in r for r in runs), "one-off ingest step missing"
+    assert any("docker compose run --rm --no-deps api python scripts/reingest_sops.py --check" in r for r in runs), "--check step missing"
+    for r in runs:
+        assert "docker compose exec -T api" not in r, "exec -T api step present"
+    shutdown = [s for s in steps if s.get("if") == "always()"]
+    assert any(s.get("run", "").strip() == "docker compose down -v" for s in shutdown), "down -v under if: always() missing"
+    ci = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())
+    ci_jobs = ci.get("jobs") or {}
+    assert "sop-reingest" not in ci_jobs, "duplicate sop-reingest job in ci.yml"
+    return "sop-reingest workflow contract satisfied"
+
+
+def check_day7_measure_triage_mock_cleanup():
+    """measure_triage.py --mock must reuse the deterministic LLM_MOCK_MODE path."""
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "scripts/measure_triage.py").read_text()
+    assert src.count("MOCK_MODE = False") == 1, f"MOCK_MODE definition count {src.count('MOCK_MODE = False')} != 1"
+    assert src.count("def parse_attempt_log(") == 1, f"parse_attempt_log definition count {src.count('def parse_attempt_log(')} != 1"
+    assert src.count("def percentile(") == 1, f"percentile definition count {src.count('def percentile(')} != 1"
+    assert src.count("def require_provider_key(") == 1, f"require_provider_key definition count {src.count('def require_provider_key(')} != 1"
+    for banned in (
+        "def mock_run_triage",
+        "def measure_case_mock",
+        "def measure_cases_mock",
+        "mock_run_triage",
+        "measure_case_mock",
+        "measure_cases_mock",
+    ):
+        assert banned not in src, f"{banned} must be removed"
+    assert "LLM_MOCK_MODE" in src, "LLM_MOCK_MODE must be used"
+    assert "measure_case(" in src, "measure_case flow must be used"
+    return "measure_triage --mock cleanup satisfied"
+
+
+def check_day7_docs_reconciled():
+    """Docs must not contradict the SOP re-ingest CI workflow."""
+    root = Path(__file__).resolve().parents[1]
+    files = [
+        "README.md",
+        "docs/ENGINEERING_NOTES.md",
+        "docs/PILOT.md",
+        "docs/THREAT_MODEL.md",
+        "docs/PRD.md",
+        "SPEC-sop-auto-reingest.md",
+        "SPEC-sop-reingest.md",
+    ]
+    stale_phrases = [
+        "Manual only",
+        "No watcher, cron job, or CI ingest step is implemented",
+        "Automatic SOP re-ingest scheduling",
+        "nothing runs automatically today",
+        "queue claim/locking is absent",
+        "CI is offline today",
+    ]
+    for rel in files:
+        text = (root / rel).read_text()
+        for phrase in stale_phrases:
+            assert phrase not in text, f"{rel} still contains {phrase!r}"
+    readme = (root / "README.md").read_text()
+    assert "ephemeral Postgres" in readme or "fresh ephemeral Postgres" in readme, "README must mention ephemeral Postgres"
+    assert "sop-reingest.yml" in readme or "CI workflow" in readme, "README must point to the CI workflow"
+    return "docs reconciled"
+
+
 def check_claim_ttl_integration():
     import subprocess, sys
     result = subprocess.run([
@@ -3730,6 +3814,12 @@ def main():
         ("LLM mock mode returns deterministic valid decisions", check_mock_llm_mode_returns_deterministic_decisions),
         ("LLM mock mode refused in prod", check_mock_llm_mode_refused_in_prod),
         (".env.ci + CI mock-mode E2E wiring", check_ci_mock_workflow_configuration),
+    ])
+
+    run_group(33, "Day 7 SOP auto-reingest workflow & docs (offline)", [
+        ("sop-reingest workflow contract", check_day7_sop_reingest_workflow),
+        ("measure_triage.py --mock cleanup", check_day7_measure_triage_mock_cleanup),
+        ("docs reconciliation", check_day7_docs_reconciled),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")

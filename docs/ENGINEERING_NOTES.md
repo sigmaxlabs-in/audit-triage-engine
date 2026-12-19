@@ -4,7 +4,7 @@ Detailed rationale and risk notes kept out of the README front page. For the pro
 
 ## SOP updates and automation seam
 
-Nothing runs automatically today: updating `docs/sops/*.md` is a manual `scripts/reingest_sops.py` run. The script is the *plug point* a future watcher, cron job, or CI step calls; the trigger is not implemented.
+Updating `docs/sops/*.md` locally is a manual `scripts/reingest_sops.py` run; the script is the *plug point*. CI now exercises re-ingest validation: the workflow [`.github/workflows/sop-reingest.yml`](../.github/workflows/sop-reingest.yml) copies `.env.ci` to `.env`, starts a fresh ephemeral Postgres, initializes the database schema, runs the ingest, and requires `--check` to report `fresh`, on pushes touching `docs/sops/**` and on demand. No persistent/deployed DB sync, watcher, or cron schedule exists.
 
 What the script guarantees to any trigger:
 
@@ -32,7 +32,7 @@ Deployment shapes it supports without code changes:
         sleep 15; done'
   ```
 - **Cron / systemd timer / Kubernetes CronJob** — run the sync per schedule; `--check` can run separately in alert-only mode.
-- **CI / deploy step** — after a reviewed merge touching `docs/sops/**`, the deploy job runs `reingest_sops.py` against the deployed DB. Today's GitHub Actions CI stays offline (no Postgres) by design.
+- **CI / deploy step** — after a reviewed merge touching `docs/sops/**`, the dedicated workflow [`.github/workflows/sop-reingest.yml`](../.github/workflows/sop-reingest.yml) runs `scripts/reingest_sops.py` against a fresh ephemeral Postgres and requires `--check` to report `fresh`; persistent deploy sync is not built.
 - **Queue-based ingest worker** — call `ingest_sops(force=False)` directly; the advisory lock keeps it safe beside manual runs.
 
 Deployment gotchas:
