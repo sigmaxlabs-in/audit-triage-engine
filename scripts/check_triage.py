@@ -2200,13 +2200,8 @@ def check_oidc_mock_server_works():
 
 def check_audit_export_hmac_verify():
     from app.audit_export import AuditExporter, generate_signing_key
-    import uuid
     from app.db import get_conn
-    
-    # Use a real signing key
-    key = generate_signing_key()
-    os.environ["AUDIT_SIGNING_KEY"] = key
-    
+
     # Create a real ticket in the database first
     conn = get_conn()
     try:
@@ -2217,7 +2212,7 @@ def check_audit_export_hmac_verify():
                 VALUES (%s, %s, %s, %s, %s, %s)
                 RETURNING id
                 """,
-                (uuid.uuid4(), f"test-audit-{uuid.uuid4()}", "quality", "Test ticket for audit export", "PENDING_APPROVAL", 
+                (uuid.uuid4(), f"test-audit-{uuid.uuid4()}", "quality", "Test ticket for audit export", "PENDING_APPROVAL",
                  '{"in_scope": true, "severity": "LOW", "cited_sop_ids": ["SOP-101"]}')
             )
             row = cur.fetchone()
@@ -2225,17 +2220,135 @@ def check_audit_export_hmac_verify():
             conn.commit()
     finally:
         conn.close()
-    
-    # Create exporter with the key
-    exporter2 = AuditExporter()
+
     key = generate_signing_key()
-    os.environ["AUDIT_SIGNING_KEY"] = key
-    exporter2 = AuditExporter()
-    bundle = exporter2.export_ticket_audit(str(ticket_id), "test-approver")
-    assert bundle.signature != "dev-unsigned-" + bundle.signature[:16]
-    # Verify the bundle
-    assert exporter2.verify_bundle(bundle)
-    return "audit export HMAC verification works with real key"
+    exporter = AuditExporter(signing_key=key, worm_enabled=False)
+    bundle = exporter.export_ticket_audit(str(ticket_id), "test-approver")
+    assert len(bundle.signature) == 64 and bundle.signature != "dev-unsigned-" + bundle.signature[:16]
+    assert exporter.verify_bundle(bundle)
+    # Tampering with ticket content must invalidate the signature
+    original = bundle.ticket["description"]
+    bundle.ticket["description"] = "tampered"
+    assert not exporter.verify_bundle(bundle)
+    bundle.ticket["description"] = original
+    # A different signing key must reject the bundle
+    assert not AuditExporter(signing_key=generate_signing_key(), worm_enabled=False).verify_bundle(bundle)
+    return "HMAC signature verified, tamper and wrong-key rejected"
+
+
+def check_worm_chain_and_tamper():
+    from app.audit_export import AuditExporter, generate_signing_key, load_worm_records, verify_worm_chain, verify_worm_log
+    import tempfile
+
+    def bundle_data(ticket_id, description):
+        return {
+            "ticket_id": ticket_id,
+            "ticket": {"id": ticket_id, "description": description},
+            "audit_events": [],
+            "exported_at": 1700000000.0 + int(ticket_id),
+            "exported_by": "auditor",
+        }
+
+    with tempfile.TemporaryDirectory() as tmp:
+        worm_dir = Path(tmp)
+        exporter = AuditExporter(
+            signing_key=generate_signing_key(), worm_enabled=True, worm_dir=worm_dir
+        )
+        b1 = exporter._sign_and_publish(bundle_data("1", "first"))
+        b2 = exporter._sign_and_publish(bundle_data("2", "second"))
+        records = load_worm_records(worm_dir)
+        assert len(records) == 2
+        assert b2.chain_hash != b1.chain_hash
+        valid, err = verify_worm_chain(records)
+        assert valid and err is None, err
+        valid, err, count = verify_worm_log(worm_dir)
+        assert valid and err is None and count == 2
+
+        # Rewriting a persisted record must break the chain
+        worm_file = next(worm_dir.glob("audit-*.jsonl"))
+        lines = worm_file.read_text().splitlines()
+        first = json.loads(lines[0])
+        first["bundle_hash"] = "0" * 64
+        lines[0] = json.dumps(first, sort_keys=True)
+        worm_file.write_text("\n".join(lines) + "\n")
+        valid, err, _ = verify_worm_log(worm_dir)
+        assert not valid and err and "Chain hash mismatch" in err
+    return "WORM chain links verified; persisted-record tamper detected"
+
+
+def check_cloud_audit_sinks():
+    from app.audit_export import (
+        AuditBundle, S3AuditSink, GcsAuditSink, build_audit_sink, _object_key
+    )
+    import hashlib, hmac
+
+    bundle = AuditBundle(
+        ticket_id="t1", ticket={}, audit_events=[], exported_at=1700000000.0,
+        exported_by="auditor", signature="sig", chain_hash="chain",
+    )
+    payload = b'{"ticket_id": "t1"}'
+    key = _object_key(bundle.ticket_id, bundle.exported_at)
+    assert key.startswith("audit-exports/")
+
+    ok = MagicMock(status_code=200, text="")
+    with patch("app.audit_export.httpx.put", return_value=ok) as put:
+        s3 = S3AuditSink(
+            bucket="audit-bucket", endpoint="https://minio.example", region="us-east-1",
+            access_key="AKIA_TEST", secret_key="secret",
+        )
+        url = s3.upload(bundle, payload)
+        assert url == f"s3://audit-bucket/{key}"
+        sent_url = put.call_args.args[0]
+        headers = put.call_args.kwargs["headers"]
+        assert sent_url == f"https://minio.example/audit-bucket/{key}", sent_url
+        assert headers["Authorization"].startswith("AWS4-HMAC-SHA256 Credential=AKIA_TEST/")
+        assert "SignedHeaders=host;x-amz-content-sha256;x-amz-date" in headers["Authorization"]
+        assert headers["X-Amz-Content-Sha256"] == hashlib.sha256(payload).hexdigest()
+
+        # Deterministic SigV4 check against independently computed canonical request
+        fixed = datetime(2026, 12, 19, 12, 0, 0, tzinfo=timezone.utc)
+        got = s3._auth_headers("PUT", sent_url, payload, now=fixed)
+        parsed_path = "/audit-bucket/" + key
+        canonical = "\n".join([
+            "PUT", parsed_path, "",
+            f"host:minio.example\nx-amz-content-sha256:{hashlib.sha256(payload).hexdigest()}\nx-amz-date:20261219T120000Z\n",
+            "host;x-amz-content-sha256;x-amz-date",
+            hashlib.sha256(payload).hexdigest(),
+        ])
+        sts = "\n".join([
+            "AWS4-HMAC-SHA256", "20261219T120000Z", "20261219/us-east-1/s3/aws4_request",
+            hashlib.sha256(canonical.encode()).hexdigest(),
+        ])
+        def _s(k, m): return hmac.new(k, m.encode(), hashlib.sha256).digest()
+        k_signing = _s(_s(_s(_s(b"AWS4secret", "20261219"), "us-east-1"), "s3"), "aws4_request")
+        expected_sig = hmac.new(k_signing, sts.encode(), hashlib.sha256).hexdigest()
+        assert got["Authorization"].endswith(f"Signature={expected_sig}")
+
+    with patch("app.audit_export.httpx.post", return_value=ok) as post:
+        gcs = GcsAuditSink(bucket="audit-gcs", access_token="tok")
+        url = gcs.upload(bundle, payload)
+        assert url == f"gs://audit-gcs/{key}"
+        sent_url = post.call_args.args[0]
+        assert sent_url.startswith(
+            "https://storage.googleapis.com/upload/storage/v1/b/audit-gcs/o?uploadType=media&name=audit-exports%2F"
+        ), sent_url
+        assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer tok"
+
+    assert build_audit_sink("local") is None
+    for provider in ("s3", "gcs"):
+        try:
+            build_audit_sink(provider, bucket="")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"{provider} without bucket should raise")
+    try:
+        build_audit_sink("bogus", bucket="b")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unknown provider should raise")
+    return "S3 SigV4 + GCS upload shape verified; provider validation enforced"
 
 
 def check_pii_masking_edge_cases():
@@ -2400,7 +2513,7 @@ def check_require_mfa_dev_mode_noop():
 def check_token_revocation():
     """revoke_approver_token and is_token_revoked work with Redis."""
     from app.auth import revoke_approver_token, is_token_revoked, _get_redis
-    token = "test-revoke-token-12345678"
+    token = f"test-revoke-{uuid.uuid4()}"
     # If Redis unavailable (CI without --deps), skip gracefully
     if _get_redis() is None:
         return "token revocation skipped (no Redis)"
@@ -3324,6 +3437,11 @@ def main():
         ("require_mfa no-op in dev mode", check_require_mfa_dev_mode_noop),
         ("token revocation works", check_token_revocation),
         ("require_mfa blocks unverified approver in prod", check_require_mfa_prod_blocks_unverified),
+    ])
+
+    run_group(30, "WORM audit export + cloud sinks (offline)", [
+        ("WORM chain links + tamper detection", check_worm_chain_and_tamper),
+        ("S3/GCS audit sinks", check_cloud_audit_sinks),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")
