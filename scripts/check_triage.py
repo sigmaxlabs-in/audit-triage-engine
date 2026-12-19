@@ -151,6 +151,7 @@ def abandonment_checks():
     reasons = []
 
     def record(name, reason, stub, context=CONTEXT, attempts=None):
+        _reset_circuit_breakers()
         calls = []
 
         def counted_stub(messages):
@@ -2398,8 +2399,11 @@ def check_require_mfa_dev_mode_noop():
 
 def check_token_revocation():
     """revoke_approver_token and is_token_revoked work with Redis."""
-    from app.auth import revoke_approver_token, is_token_revoked
+    from app.auth import revoke_approver_token, is_token_revoked, _get_redis
     token = "test-revoke-token-12345678"
+    # If Redis unavailable (CI without --deps), skip gracefully
+    if _get_redis() is None:
+        return "token revocation skipped (no Redis)"
     assert is_token_revoked(token) is False  # not revoked yet
     assert revoke_approver_token(token) is True
     assert is_token_revoked(token) is True

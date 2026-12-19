@@ -3,6 +3,7 @@ import logging
 import math
 import os
 import re
+import sys
 import time
 import unicodedata
 from dataclasses import dataclass, field, replace
@@ -488,8 +489,11 @@ def _log_triage_attempt(
     attempt: int, outcome: str, message_count: int, error: str | None = None
 ) -> None:
     detail = f" error={error}" if error else ""
-    logger.info(
-        f"Triage attempt attempt={attempt}/{LLM_MAX_ATTEMPTS} outcome={outcome} messages={message_count} error={error}"
+    print(
+        f"attempt={attempt}/{LLM_MAX_ATTEMPTS} outcome={outcome} "
+        f"messages={message_count}{detail}",
+        file=sys.stderr,
+        flush=True,
     )
 
 

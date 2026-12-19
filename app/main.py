@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
-from app.auth import get_current_role, require_approver, validate_api_keys
+from app.auth import get_current_role, require_approver, validate_api_keys, Principal
 from app.auth_oidc import (
     get_current_principal_hybrid,
     require_approver_hybrid,
@@ -56,15 +56,6 @@ logging.basicConfig(
     format='{"timestamp": "%(asctime)s", "level": "%(levelname)s", "logger": "%(name)s", "message": %(message)s}',
 )
 
-
-@app.middleware("http")
-async def correlation_id_middleware(request: Request, call_next):
-    """Attach a correlation ID to every request for structured tracing."""
-    correlation_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
-    request.state.correlation_id = correlation_id
-    response = await call_next(request)
-    response.headers["X-Request-ID"] = correlation_id
-    return response
 
 
 redis_client = redis.Redis.from_url(
@@ -143,6 +134,16 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Audit Triage Engine", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def correlation_id_middleware(request: Request, call_next):
+    """Attach a correlation ID to every request for structured tracing."""
+    correlation_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
+    request.state.correlation_id = correlation_id
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = correlation_id
+    return response
 
 
 class TicketCreate(BaseModel):

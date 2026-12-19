@@ -19,9 +19,11 @@ REVOKED_TOKENS_KEY = "auth:revoked_approver_tokens"
 def _get_redis() -> Optional[redis.Redis]:
     """Best-effort Redis client for token revocation checks. Returns None if unavailable."""
     try:
-        return redis.Redis.from_url(
+        r = redis.Redis.from_url(
             os.getenv("REDIS_URL", "redis://redis:6379/0"), decode_responses=True
         )
+        r.ping()
+        return r
     except Exception:
         return None
 
