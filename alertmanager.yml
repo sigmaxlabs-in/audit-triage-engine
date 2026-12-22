@@ -6,42 +6,14 @@ route:
   group_wait: 30s
   group_interval: 5m
   repeat_interval: 4h
-  receiver: 'ops-team'
-  routes:
-    - match:
-        severity: critical
-      receiver: 'ops-critical'
-      continue: true
-    - match:
-        severity: warning
-      receiver: 'ops-warning'
-      continue: true
+  receiver: 'default-noop'
 
 receivers:
-  - name: 'ops-team'
-    webhook_configs:
-      - url: 'http://host.docker.internal:9093/alert'
-        send_resolved: true
-        http_config:
-          basic_auth:
-            username: 'alertmanager'
-            password: 'changeme'
-  - name: 'ops-critical'
-    webhook_configs:
-      - url: 'http://host.docker.internal:9093/alert/critical'
-        send_resolved: true
-        http_config:
-          basic_auth:
-            username: 'alertmanager'
-            password: 'changeme'
-  - name: 'ops-warning'
-    webhook_configs:
-      - url: 'http://host.docker.internal:9093/alert/warning'
-        send_resolved: true
-        http_config:
-          basic_auth:
-            username: 'alertmanager'
-            password: 'changeme'
+  # No external paging integration is configured by default. Alerts are
+  # accepted and grouped but not delivered anywhere. For production, add a
+  # real receiver (webhook/pager/email) with credentials supplied through a
+  # secret-mounted config or *_file settings; never commit placeholder secrets.
+  - name: 'default-noop'
 
 inhibit_rules:
   - source_match:
