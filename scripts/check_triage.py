@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import uuid
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
@@ -3523,10 +3524,100 @@ def check_console_lists_all_api_endpoints():
     endpoint_count = len(re.findall(r'^\s*id: "', endpoints_block, re.MULTILINE))
     assert endpoint_count == 10, f"console API tester endpoint count {endpoint_count} != 10"
     assert 'role="tab"' in html and "API tester" in html and "Inspector" in html and "Cases" in html
+    tab_ids = re.findall(r'<button role="tab" id="tab-([^"]+)"', html)
+    assert tab_ids == ["readiness", "cases", "api", "inspector"], f"console tabs mismatch: {tab_ids}"
+    readiness_tab = re.search(r'<button role="tab" id="tab-readiness"[^>]*>', html)
+    assert readiness_tab and 'aria-selected="true"' in readiness_tab.group(0), (
+        "Readiness tab must be selected by default"
+    )
+    cases_tab = re.search(r'<button role="tab" id="tab-cases"[^>]*>', html)
+    assert cases_tab and 'aria-selected="false"' in cases_tab.group(0), (
+        "Cases tab must not be selected by default"
+    )
+    readiness_panel = re.search(r'<section id="panel-readiness"[^>]*>', html)
+    assert readiness_panel and " hidden" not in readiness_panel.group(0), (
+        "Readiness panel must be visible on load"
+    )
+    cases_panel = re.search(r'<section id="panel-cases"[^>]*>', html)
+    assert cases_panel and " hidden" in cases_panel.group(0), (
+        "Cases panel should be hidden on load"
+    )
     assert "sessionStorage" in html and "localStorage" not in html
     assert "<script src" not in html and "https://" not in html and "@import" not in html
     assert 'X-API-Key' in html
-    return "all 10 HTTP endpoints across 9 paths and 3 tabs present; session-only keys; no external assets"
+    return "all 10 HTTP endpoints across 9 paths and 4 tabs (Readiness first/default) present; session-only keys; no external assets"
+
+
+def check_console_readiness_tab_and_injection():
+    import app.main as main
+    from app.main import console_page
+
+    html = Path(_project_root(), "app", "console.html").read_text(encoding="utf-8")
+    for needle in (
+        "Prod-profile smoke",
+        "Scale benchmark",
+        "Existing gates / latest eval report",
+        "python scripts/readiness_check.py --docs 1000",
+        "No readiness report yet. Run: python scripts/readiness_check.py",
+        "overall_status",
+        "generated_at",
+        "git_sha",
+        "docs_count",
+        "ingest_seconds",
+        "query_p50_ms",
+        "query_p95_ms",
+        "recall_at_3",
+        "recall_at_10",
+        "unrelated_zero_result",
+        "thresholds",
+        "details",
+    ):
+        assert needle in html, f"console readiness UI missing: {needle}"
+    panel = re.search(r'<section id="panel-readiness".*?</section>', html, re.DOTALL)
+    assert panel, "readiness panel missing"
+    assert "<button" not in panel.group(0), "readiness tab must remain read-only (no run button)"
+
+    body = console_page().body.decode("utf-8")
+    assert '"readiness_report"' in body, "readiness_report key missing from console BOOT"
+    assert '"latest_report"' in body and '"golden_cases"' in body, (
+        "existing console BOOT keys must remain"
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        evals = root / "evals"
+        evals.mkdir()
+        (evals / "golden_cases.json").write_text("[]", encoding="utf-8")
+        with patch.object(main, "PROJECT_ROOT", root):
+            assert main._load_latest_readiness_report() is None, (
+                "missing readiness report should return None"
+            )
+            missing_body = console_page().body.decode("utf-8")
+            assert '"readiness_report": null' in missing_body, (
+                "missing readiness report should inject null without crashing"
+            )
+            (evals / "readiness_report.json").write_text("{not valid json", encoding="utf-8")
+            assert main._load_latest_readiness_report() is None, (
+                "malformed readiness report should return None"
+            )
+            malformed_body = console_page().body.decode("utf-8")
+            assert '"readiness_report": null' in malformed_body, (
+                "malformed readiness report should inject null without crashing"
+            )
+            fixture = {
+                "overall_status": "PASS",
+                "generated_at": "2026-12-21T10:00:00Z",
+                "git_sha": "abc123",
+            }
+            (evals / "readiness_report_20261221T100000Z.json").write_text(
+                json.dumps(fixture), encoding="utf-8"
+            )
+            assert main._load_latest_readiness_report() == fixture
+            injected_body = console_page().body.decode("utf-8")
+            assert '"overall_status": "PASS"' in injected_body, (
+                "readiness fixture missing from console BOOT"
+            )
+    return "readiness cards/command/empty state present; report injected; missing/malformed handled gracefully"
 
 
 def check_console_report_parser_and_controls():
@@ -3835,8 +3926,9 @@ def main():
     run_group(17, "Demo console (offline)", [
         ("GET /console registered outside schema, no auth dependency", check_console_route_registered),
         ("handler injects data and never embeds keys", check_console_handler_injects_data),
-        ("all 10 HTTP endpoints listed, tabs, no external assets", check_console_lists_all_api_endpoints),
+        ("all 10 HTTP endpoints listed, 4 tabs, no external assets", check_console_lists_all_api_endpoints),
         ("latest report parsed and UI controls present", check_console_report_parser_and_controls),
+        ("readiness tab cards, injection, graceful failures", check_console_readiness_tab_and_injection),
     ])
 
     run_group(18, "Task 13 read-only MCP role (offline)", [

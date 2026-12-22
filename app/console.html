@@ -316,6 +316,27 @@ details.raw pre {
   font: 12.5px/1.5 var(--mono); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere;
 }
 
+/* Readiness */
+.readiness-banner {
+  display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap;
+  border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 16px;
+  background: var(--panel);
+}
+.readiness-banner.pass { border-color: #b7d3c3; background: var(--pass-bg); }
+.readiness-banner.fail { border-color: #d9b3ae; background: var(--fail-bg); }
+.readiness-banner .verdict { font: 600 20px/1.2 var(--serif); }
+.readiness-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+.readiness-card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: 16px 18px; min-width: 0; overflow-wrap: anywhere;
+  box-shadow: 0 1px 2px rgba(23, 33, 42, 0.05);
+}
+.readiness-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.readiness-card-head h3 { margin: 0; font-size: 18px; }
+.readiness-checks { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.readiness-checks li { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.readiness-card .facts { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+
 @media (max-width: 900px) {
   .api-grid { grid-template-columns: minmax(0, 1fr); }
 }
@@ -371,13 +392,23 @@ details.raw pre {
 
 <main id="main" class="wrap">
   <div class="tabs" role="tablist" aria-label="Console sections">
-    <button role="tab" id="tab-cases" aria-controls="panel-cases" aria-selected="true" class="tab" type="button">Cases</button>
+    <button role="tab" id="tab-readiness" aria-controls="panel-readiness" aria-selected="true" class="tab" type="button">Readiness</button>
+    <button role="tab" id="tab-cases" aria-controls="panel-cases" aria-selected="false" tabindex="-1" class="tab" type="button">Cases</button>
     <button role="tab" id="tab-api" aria-controls="panel-api" aria-selected="false" tabindex="-1" class="tab" type="button">API tester</button>
     <button role="tab" id="tab-inspector" aria-controls="panel-inspector" aria-selected="false" tabindex="-1" class="tab" type="button">Inspector</button>
   </div>
   <div id="status-line" class="status-line" role="status" aria-live="polite" hidden></div>
 
-  <section id="panel-cases" role="tabpanel" aria-labelledby="tab-cases" class="panel">
+  <section id="panel-readiness" role="tabpanel" aria-labelledby="tab-readiness" class="panel">
+    <div class="section-head">
+      <h2>Readiness</h2>
+      <p>Read-only snapshot of the latest readiness report. The CLI runs the benchmark; the console only displays it.</p>
+    </div>
+    <p class="report-line">Refresh from the CLI: <code>python scripts/readiness_check.py --docs 1000</code></p>
+    <div id="readiness-content"></div>
+  </section>
+
+  <section id="panel-cases" role="tabpanel" aria-labelledby="tab-cases" class="panel" hidden>
     <p id="report-line" class="report-line"></p>
     <section class="composer" aria-labelledby="composer-title">
       <div class="composer-head">
@@ -562,7 +593,7 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
 
   const state = {
     keys: { submitter: "", approver: "" },
-    activeTab: "cases",
+    activeTab: "readiness",
     selected: null,
     liveByCase: Object.create(null),
     lastTicketId: "",
@@ -712,7 +743,7 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
   /* Tabs */
   function switchTab(name) {
     state.activeTab = name;
-    const tabs = ["cases", "api", "inspector"];
+    const tabs = ["readiness", "cases", "api", "inspector"];
     tabs.forEach((tab) => {
       const btn = $("tab-" + tab);
       const panel = $("panel-" + tab);
@@ -876,6 +907,140 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
       const el = $(id);
       if (el) el.addEventListener("change", () => refreshPendingQueue(false));
     });
+  }
+
+  /* Readiness */
+  function readinessObject(report, keys) {
+    for (const key of keys) {
+      if (report[key] && typeof report[key] === "object" && !Array.isArray(report[key])) return report[key];
+    }
+    return {};
+  }
+
+  function firstValue(obj, keys) {
+    for (const key of keys) {
+      if (obj[key] !== undefined && obj[key] !== null) return obj[key];
+    }
+    return null;
+  }
+
+  function displayValue(value) {
+    if (value === undefined || value === null || value === "") return "—";
+    if (typeof value === "boolean") return value ? "true" : "false";
+    if (typeof value === "object") return JSON.stringify(value);
+    return String(value);
+  }
+
+  function checkVerdict(check) {
+    let raw = check && check.status;
+    if (raw === undefined && check && check.passed !== undefined) raw = check.passed;
+    if (raw === undefined && check && check.ok !== undefined) raw = check.ok;
+    if (raw === true) return { cls: "pass", text: "PASS" };
+    if (raw === false) return { cls: "fail", text: "FAIL" };
+    const text = raw === undefined || raw === null ? "" : String(raw);
+    const upper = text.toUpperCase();
+    if (["PASS", "PASSED", "OK"].includes(upper)) return { cls: "pass", text: upper };
+    if (["FAIL", "FAILED", "ERROR"].includes(upper)) return { cls: "fail", text: upper };
+    return { cls: "neutral", text: text || "—" };
+  }
+
+  function readinessChecksHtml(checks) {
+    if (!Array.isArray(checks) || !checks.length) return '<p class="muted small">No checks listed.</p>';
+    return '<ul class="readiness-checks">' + checks.map((c) => {
+      const check = c && typeof c === "object" ? c : { name: String(c) };
+      const name = check.name || check.check || check.id || "check";
+      const detail = check.detail || check.message || check.error || "";
+      const verdict = checkVerdict(check);
+      return '<li><span class="badge ' + verdict.cls + '">' + esc(verdict.text) + "</span>" +
+        "<span><strong>" + esc(name) + "</strong>" +
+        (detail ? ' <span class="muted">' + esc(detail) + "</span>" : "") + "</span></li>";
+    }).join("") + "</ul>";
+  }
+
+  function kvHtml(obj) {
+    if (obj === undefined || obj === null || obj === "") return "";
+    if (typeof obj === "string") return esc(obj);
+    if (typeof obj === "number" || typeof obj === "boolean") return esc(String(obj));
+    if (Array.isArray(obj)) return obj.map((item) => esc(displayValue(item))).join(" · ");
+    return Object.keys(obj).map((key) => esc(key) + ": " + esc(displayValue(obj[key]))).join(" · ");
+  }
+
+  function renderReadiness() {
+    const host = $("readiness-content");
+    if (!host) return;
+    const report = BOOT.readiness_report;
+    if (!report || typeof report !== "object" || Array.isArray(report)) {
+      host.innerHTML = '<div class="empty"><strong>No readiness report yet. Run: python scripts/readiness_check.py</strong>' +
+        '<p class="muted small">The console only displays reports generated from the CLI; it never runs the benchmark.</p></div>';
+      return;
+    }
+    const overall = String(report.overall_status || "UNKNOWN");
+    const overallCls = overall.toUpperCase() === "PASS" ? "pass" : overall.toUpperCase() === "FAIL" ? "fail" : "";
+    const smoke = readinessObject(report, ["prod_profile_smoke", "prod_smoke", "prod_profile", "smoke"]);
+    const smokeStatus = smoke.status || report.prod_smoke_status || "UNKNOWN";
+    const smokeChecks = Array.isArray(smoke.checks) ? smoke.checks : (Array.isArray(report.smoke_checks) ? report.smoke_checks : []);
+    const scale = readinessObject(report, ["scale_benchmark", "scale", "benchmark"]);
+    const scaleStatus = scale.status || report.scale_status || "UNKNOWN";
+    const docsCount = firstValue(scale, ["docs_count", "docs", "doc_count", "n_docs"]) !== null
+      ? firstValue(scale, ["docs_count", "docs", "doc_count", "n_docs"])
+      : firstValue(report, ["docs_count", "docs"]);
+    const ingestSeconds = firstValue(scale, ["ingest_seconds", "ingest_s"]);
+    const queryP50 = firstValue(scale, ["query_p50_ms", "p50_ms", "latency_p50_ms"]);
+    const queryP95 = firstValue(scale, ["query_p95_ms", "p95_ms", "latency_p95_ms"]);
+    const recall3 = firstValue(scale, ["recall_at_3", "recall_3", "recall@3"]);
+    const recall10 = firstValue(scale, ["recall_at_10", "recall_10", "recall@10"]);
+    const unrelatedZero = firstValue(scale, ["unrelated_zero_result", "unrelated_zero_results"]);
+    const thresholds = scale.thresholds !== undefined ? scale.thresholds : report.thresholds;
+    const details = scale.details !== undefined ? scale.details : (Array.isArray(scale.checks) ? scale.checks : report.details);
+
+    const banner = '<div class="readiness-banner ' + overallCls + '">' +
+      '<span class="verdict">Overall: ' + esc(overall) + "</span>" +
+      '<span class="badge ' + badgeClass(overall) + '">' + esc(overall) + "</span>" +
+      '<span class="muted small">Generated: <span class="mono">' + esc(report.generated_at || "—") + "</span></span>" +
+      '<span class="muted small">git: <span class="mono">' + esc(report.git_sha || "—") + "</span></span>" +
+      "</div>";
+
+    const smokeCard = '<section class="readiness-card" aria-labelledby="readiness-smoke-title">' +
+      '<div class="readiness-card-head"><h3 id="readiness-smoke-title">Prod-profile smoke</h3>' + statusBadge(smokeStatus) + "</div>" +
+      readinessChecksHtml(smokeChecks) + "</section>";
+
+    const scaleCard = '<section class="readiness-card" aria-labelledby="readiness-scale-title">' +
+      '<div class="readiness-card-head"><h3 id="readiness-scale-title">Scale benchmark</h3>' + statusBadge(scaleStatus) + "</div>" +
+      '<dl class="facts">' +
+      '<div><dt>Docs count</dt><dd class="mono">' + esc(displayValue(docsCount)) + "</dd></div>" +
+      '<div><dt>Ingest seconds</dt><dd class="mono">' + esc(displayValue(ingestSeconds)) + "</dd></div>" +
+      '<div><dt>Query p50 (ms)</dt><dd class="mono">' + esc(displayValue(queryP50)) + "</dd></div>" +
+      '<div><dt>Query p95 (ms)</dt><dd class="mono">' + esc(displayValue(queryP95)) + "</dd></div>" +
+      '<div><dt>Recall@3</dt><dd class="mono">' + esc(displayValue(recall3)) + "</dd></div>" +
+      '<div><dt>Recall@10</dt><dd class="mono">' + esc(displayValue(recall10)) + "</dd></div>" +
+      '<div><dt>Unrelated zero result</dt><dd class="mono">' + esc(displayValue(unrelatedZero)) + "</dd></div>" +
+      "</dl>" +
+      (thresholds !== undefined && thresholds !== null ? '<p class="muted small"><strong>Thresholds.</strong> ' + kvHtml(thresholds) + "</p>" : "") +
+      (details !== undefined && details !== null ? '<p class="muted small"><strong>Details.</strong> ' + kvHtml(details) + "</p>" : "") +
+      "</section>";
+
+    const latest = BOOT.latest_report;
+    const summary = latest && Array.isArray(latest.summary) ? latest.summary : [];
+    const gateRows = [
+      ["Schema pass:", "Schema pass"],
+      ["Injection block:", "Injection block"],
+      ["HITL routing accuracy:", "HITL routing"],
+      ["Citation recall:", "Citation recall"],
+      ["False auto-approvals:", "False auto-approvals"],
+    ];
+    const gatesHtml = latest ? (
+      '<p class="muted small">Latest eval report: <span class="mono">' + esc(latest.name || "latest_report") + "</span></p>" +
+      '<ul class="readiness-checks">' + gateRows.map(([prefix, label]) => {
+        const line = summary.find((item) => String(item).startsWith(prefix));
+        const text = line ? String(line).slice(prefix.length).trim() : "Not recorded";
+        return "<li><span><strong>" + esc(label) + "</strong> " + esc(text) + "</span></li>";
+      }).join("") + "</ul>"
+    ) : '<p class="muted small">No latest eval report available yet.</p>';
+    const gatesCard = '<section class="readiness-card" aria-labelledby="readiness-gates-title">' +
+      '<div class="readiness-card-head"><h3 id="readiness-gates-title">Existing gates / latest eval report</h3></div>' +
+      gatesHtml + "</section>";
+
+    host.innerHTML = banner + '<div class="readiness-grid">' + smokeCard + scaleCard + gatesCard + "</div>";
   }
 
   /* Cases */
@@ -1669,6 +1834,7 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     bindInspector();
     bindOpenTicket();
     bindApiTester();
+    renderReadiness();
     renderReportLine();
     renderChips();
     renderCases();
