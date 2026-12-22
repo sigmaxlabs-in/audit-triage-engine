@@ -1,11 +1,26 @@
-"""WORM/signed audit export for regulatory compliance."""
+"""WORM/signed audit export for regulatory compliance.
 
+Chain appends are serialized with an in-process lock plus an exclusive file
+lock (``fcntl.flock``) on the WORM directory so concurrent exports cannot fork
+the chain. Each bundle signature binds both the bundle hash and its chain hash,
+and verification paths check signatures plus chain continuity.
+
+Production requirement: the local JSONL WORM log is not externally immutable.
+For ``ENV=prod`` either anchor the chain head in an external append-only store
+(``AUDIT_CHAIN_HEAD_ANCHOR``) or upload bundles to an S3/GCS bucket configured
+with object lock/retention; the verifier must also be given the signing key
+(``AUDIT_SIGNING_KEY``) to authenticate signatures.
+"""
+
+import contextlib
 import datetime
+import fcntl
 import hashlib
 import hmac
 import json
 import os
 import secrets
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass
@@ -26,6 +41,7 @@ AUDIT_SIGNING_KEY = os.getenv("AUDIT_SIGNING_KEY", "").strip()
 AUDIT_RETENTION_DAYS = int(os.getenv("AUDIT_RETENTION_DAYS", "2555"))  # 7 years default
 AUDIT_WORM_DIR = Path(os.getenv("AUDIT_WORM_DIR", "/var/lib/audit-worm")).resolve()
 AUDIT_WORM_ENABLED = os.getenv("AUDIT_WORM_ENABLED", "false").lower() == "true"
+AUDIT_CHAIN_HEAD_ANCHOR = os.getenv("AUDIT_CHAIN_HEAD_ANCHOR", "").strip()
 
 # External immutable export sink (optional)
 AUDIT_EXPORT_PROVIDER = os.getenv("AUDIT_EXPORT_PROVIDER", "local").strip().lower()
@@ -46,6 +62,14 @@ if AUDIT_EXPORT_PROVIDER not in VALID_EXPORT_PROVIDERS:
 if ENV == "prod" and AUDIT_EXPORT_PROVIDER in ("s3", "gcs") and not AUDIT_EXPORT_BUCKET:
     raise RuntimeError(
         f"AUDIT_EXPORT_BUCKET is required when AUDIT_EXPORT_PROVIDER={AUDIT_EXPORT_PROVIDER}"
+    )
+
+# In production local WORM must be paired with external chain-head anchoring;
+# S3/GCS sinks must use a bucket with object lock/retention enabled.
+if ENV == "prod" and AUDIT_WORM_ENABLED and AUDIT_EXPORT_PROVIDER == "local" and not AUDIT_CHAIN_HEAD_ANCHOR:
+    raise RuntimeError(
+        "AUDIT_CHAIN_HEAD_ANCHOR is required in production with local WORM "
+        "(or use an object-locked S3/GCS export sink)"
     )
 
 # Ensure WORM directory exists
@@ -248,35 +272,142 @@ def load_worm_records(worm_dir: Path) -> list[dict[str, Any]]:
     return records
 
 
-def verify_worm_chain(exports: list[dict[str, Any]]) -> tuple[bool, Optional[str]]:
-    """Verify a sequence of WORM export records chains correctly.
+def _resolve_signing_key(signing_key: Any = None) -> Optional[bytes]:
+    if isinstance(signing_key, bytes):
+        return signing_key or None
+    if signing_key:
+        return str(signing_key).encode()
+    key = AUDIT_SIGNING_KEY or os.getenv("AUDIT_SIGNING_KEY", "").strip()
+    return key.encode() if key else None
+
+
+def _signature_message(bundle_hash: str, chain_hash: Optional[str]) -> str:
+    return f"{bundle_hash}:{chain_hash}" if chain_hash else bundle_hash
+
+
+def _sign_hash(key: bytes, bundle_hash: str, chain_hash: Optional[str]) -> str:
+    return hmac.new(
+        key, _signature_message(bundle_hash, chain_hash).encode(), hashlib.sha256
+    ).hexdigest()
+
+
+def _chain_hash(previous_chain_hash: Optional[str], bundle_hash: str) -> str:
+    chain_input = (previous_chain_hash + bundle_hash) if previous_chain_hash else bundle_hash
+    return hashlib.sha256(chain_input.encode()).hexdigest()
+
+
+def _is_hex_digest(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(ch in "0123456789abcdef" for ch in value)
+    )
+
+
+# Keys used by in-process exporters, so same-process log verification still
+# authenticates signatures when no key argument/env is supplied. External
+# verifiers must pass signing_key or configure AUDIT_SIGNING_KEY.
+_WORM_KNOWN_KEYS: set[bytes] = set()
+
+
+def _candidate_signing_keys(signing_key: Any = None) -> list[bytes]:
+    if signing_key:
+        key = _resolve_signing_key(signing_key)
+        return [key] if key is not None else []
+    key = _resolve_signing_key(None)
+    if key is not None:
+        return [key]
+    return list(_WORM_KNOWN_KEYS)
+
+
+def _unsigned_verify_allowed(explicit: Optional[bool] = None) -> bool:
+    if explicit is not None:
+        return explicit
+    if os.getenv("AUDIT_ALLOW_UNSIGNED_VERIFY", "").strip().lower() in {"1", "true", "yes"}:
+        return True
+    return os.getenv("ENV", "dev").strip().lower() == "test"
+
+
+def verify_worm_chain(
+    exports: list[dict[str, Any]],
+    signing_key: Any = None,
+    allow_unsigned: Optional[bool] = None,
+) -> tuple[bool, Optional[str]]:
+    """Verify a sequence of WORM export records chains correctly and is signed.
 
     Each record's ``chain_hash`` must equal
     ``sha256(prev_chain_hash + bundle_hash)`` (or ``sha256(bundle_hash)`` for
-    the first record). Detects edits, insertions, and deletions within the log.
+    the first record). Each record's ``signature`` must be a valid HMAC over
+    the bundle and chain hashes; unsigned dev placeholders are rejected unless
+    explicit test mode is enabled. If no signing key is supplied or configured,
+    keys registered by in-process exporters are tried; otherwise verification
+    fails closed.
     """
+    candidate_keys = _candidate_signing_keys(signing_key)
+    allow_unsigned = _unsigned_verify_allowed(allow_unsigned)
     prev_hash: Optional[str] = None
     for idx, export in enumerate(exports):
         bundle_hash = export.get("bundle_hash")
         chain_hash = export.get("chain_hash")
+        signature = export.get("signature")
         if not isinstance(bundle_hash, str) or not isinstance(chain_hash, str):
             return False, f"Record at index {idx} is missing bundle_hash/chain_hash"
-        chain_input = (prev_hash + bundle_hash) if prev_hash else bundle_hash
-        expected = hashlib.sha256(chain_input.encode()).hexdigest()
+        expected = _chain_hash(prev_hash, bundle_hash)
         if chain_hash != expected:
             return False, f"Chain hash mismatch at index {idx}: expected {expected}, got {chain_hash}"
+        if not isinstance(signature, str) or not signature:
+            return False, f"Record at index {idx} is missing signature"
+        if signature.startswith("dev-unsigned-"):
+            if not allow_unsigned:
+                return False, f"Unsigned WORM record at index {idx}"
+        elif candidate_keys:
+            if not any(
+                hmac.compare_digest(signature, _sign_hash(key, bundle_hash, chain_hash))
+                for key in candidate_keys
+            ):
+                return False, f"Signature mismatch at index {idx}"
+        else:
+            return False, f"Signing key required to verify WORM record at index {idx}"
         prev_hash = chain_hash
     return True, None
 
 
-def verify_worm_log(worm_dir: Path) -> tuple[bool, Optional[str], int]:
-    """Load and verify the on-disk WORM audit log. Returns (valid, error, count)."""
+def verify_worm_log(
+    worm_dir: Path,
+    signing_key: Any = None,
+    allow_unsigned: Optional[bool] = None,
+) -> tuple[bool, Optional[str], int]:
+    """Load and verify the on-disk WORM audit log. Returns (valid, error, count).
+
+    Verifies both chain continuity and record signatures. Local logs still need
+    an externally anchored chain head or object-locked sink in production to
+    prevent an actor with file access from rewriting the whole chain.
+    """
     try:
         records = load_worm_records(worm_dir)
     except ValueError as exc:
         return False, str(exc), 0
-    valid, error = verify_worm_chain(records)
+    valid, error = verify_worm_chain(
+        records, signing_key=signing_key, allow_unsigned=allow_unsigned
+    )
     return valid, error, len(records)
+
+
+_WORM_THREAD_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _worm_lock(worm_dir: Path):
+    """Serialize chain read-compute-append across threads and processes."""
+    worm_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = worm_dir / ".audit-worm.lock"
+    with _WORM_THREAD_LOCK:
+        with lock_path.open("a+") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 class AuditExporter:
@@ -288,11 +419,15 @@ class AuditExporter:
         sink: Optional[Any] = None,
         worm_enabled: Optional[bool] = None,
         worm_dir: Optional[Path] = None,
+        allow_unsigned_verify: Optional[bool] = None,
     ):
         key = signing_key if signing_key is not None else AUDIT_SIGNING_KEY
         self._signing_key = key.encode() if key else None
+        if self._signing_key:
+            _WORM_KNOWN_KEYS.add(self._signing_key)
         self._worm_enabled_override = worm_enabled
         self._worm_dir_override = Path(worm_dir).resolve() if worm_dir is not None else None
+        self._allow_unsigned_verify = allow_unsigned_verify
         if sink is not None:
             self._sink = sink
         else:
@@ -316,24 +451,23 @@ class AuditExporter:
         canonical = json.dumps(bundle_data, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode()).hexdigest()
 
-    def _sign_bundle(self, bundle_hash: str) -> str:
-        """Sign bundle hash with HMAC-SHA256 (dev placeholder if no key configured)."""
+    def _sign_bundle(self, bundle_hash: str, chain_hash: Optional[str] = None) -> str:
+        """Sign bundle and chain hashes with HMAC-SHA256 (dev placeholder without key)."""
         if not self._signing_key:
             return "dev-unsigned-" + bundle_hash[:16]
-        return hmac.new(self._signing_key, bundle_hash.encode(), hashlib.sha256).hexdigest()
+        return _sign_hash(self._signing_key, bundle_hash, chain_hash)
 
     def _get_last_chain_hash(self) -> Optional[str]:
         """Chain from the last persisted WORM record when WORM is enabled."""
         if not self._worm_enabled():
             return None
-        try:
-            records = load_worm_records(self._worm_dir())
-        except (OSError, ValueError):
-            return None
+        records = load_worm_records(self._worm_dir())
         if not records:
             return None
         last = records[-1].get("chain_hash")
-        return last if isinstance(last, str) else None
+        if not isinstance(last, str):
+            raise ValueError("Last WORM record is missing chain_hash")
+        return last
 
     def _write_worm_record(self, bundle: AuditBundle, bundle_hash: str) -> None:
         """Append a tamper-evident record to the WORM JSONL log."""
@@ -351,27 +485,39 @@ class AuditExporter:
         }
         with worm_file.open("a") as f:
             f.write(json.dumps(record, sort_keys=True) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
 
     def _sign_and_publish(self, bundle_data: dict[str, Any]) -> AuditBundle:
         """Hash, chain, sign, and persist a bundle payload."""
         bundle_hash = self._compute_bundle_hash(bundle_data)
-        last_chain = self._get_last_chain_hash()
-        chain_input = (last_chain + bundle_hash) if last_chain else bundle_hash
-        chain_hash = hashlib.sha256(chain_input.encode()).hexdigest()
-        signature = self._sign_bundle(bundle_hash)
-
-        bundle = AuditBundle(
-            ticket_id=bundle_data["ticket_id"],
-            ticket=bundle_data["ticket"],
-            audit_events=bundle_data["audit_events"],
-            exported_at=bundle_data["exported_at"],
-            exported_by=bundle_data["exported_by"],
-            signature=signature,
-            chain_hash=chain_hash,
-        )
-
         if self._worm_enabled():
-            self._write_worm_record(bundle, bundle_hash)
+            # Hold the lock across reading the chain head, signing, and append.
+            with _worm_lock(self._worm_dir()):
+                chain_hash = _chain_hash(self._get_last_chain_hash(), bundle_hash)
+                signature = self._sign_bundle(bundle_hash, chain_hash)
+                bundle = AuditBundle(
+                    ticket_id=bundle_data["ticket_id"],
+                    ticket=bundle_data["ticket"],
+                    audit_events=bundle_data["audit_events"],
+                    exported_at=bundle_data["exported_at"],
+                    exported_by=bundle_data["exported_by"],
+                    signature=signature,
+                    chain_hash=chain_hash,
+                )
+                self._write_worm_record(bundle, bundle_hash)
+        else:
+            chain_hash = _chain_hash(None, bundle_hash)
+            signature = self._sign_bundle(bundle_hash, chain_hash)
+            bundle = AuditBundle(
+                ticket_id=bundle_data["ticket_id"],
+                ticket=bundle_data["ticket"],
+                audit_events=bundle_data["audit_events"],
+                exported_at=bundle_data["exported_at"],
+                exported_by=bundle_data["exported_by"],
+                signature=signature,
+                chain_hash=chain_hash,
+            )
 
         if self._sink is not None:
             payload = json.dumps(bundle.to_dict(), sort_keys=True).encode("utf-8")
@@ -435,8 +581,20 @@ class AuditExporter:
         }
         return self._sign_and_publish(bundle_data)
 
-    def verify_bundle(self, bundle: AuditBundle) -> bool:
-        """Verify a bundle's HMAC signature against its contents."""
+    def verify_bundle(
+        self,
+        bundle: AuditBundle,
+        previous_chain_hash: Optional[str] = None,
+    ) -> bool:
+        """Verify a bundle's HMAC signature and chain continuity.
+
+        Signatures bind both the bundle hash and chain hash. Without a configured
+        signing key, unsigned dev bundles fail verification unless explicit test
+        mode (``allow_unsigned_verify=True`` or ``AUDIT_ALLOW_UNSIGNED_VERIFY``)
+        is enabled. Chain continuity is checked against ``previous_chain_hash``
+        when supplied, otherwise against the first-record link or the persisted
+        WORM log when WORM is enabled.
+        """
         bundle_data = {
             "ticket_id": bundle.ticket_id,
             "ticket": bundle.ticket,
@@ -444,9 +602,38 @@ class AuditExporter:
             "exported_at": bundle.exported_at,
             "exported_by": bundle.exported_by,
         }
-        expected_hash = self._compute_bundle_hash(bundle_data)
-        expected_signature = self._sign_bundle(expected_hash)
-        return hmac.compare_digest(bundle.signature, expected_signature)
+        bundle_hash = self._compute_bundle_hash(bundle_data)
+        chain_hash = bundle.chain_hash
+        if not _is_hex_digest(chain_hash):
+            return False
+        if not isinstance(bundle.signature, str) or not bundle.signature:
+            return False
+        if self._signing_key is None:
+            if not _unsigned_verify_allowed(self._allow_unsigned_verify):
+                return False
+        elif bundle.signature.startswith("dev-unsigned-"):
+            return False
+        expected_signature = self._sign_bundle(bundle_hash, chain_hash)
+        if not hmac.compare_digest(bundle.signature, expected_signature):
+            return False
+        if previous_chain_hash is not None:
+            return chain_hash == _chain_hash(previous_chain_hash, bundle_hash)
+        if chain_hash == _chain_hash(None, bundle_hash):
+            return True
+        if not self._worm_enabled():
+            return False
+        try:
+            records = load_worm_records(self._worm_dir())
+        except (OSError, ValueError):
+            return False
+        for idx, record in enumerate(records):
+            if record.get("bundle_hash") == bundle_hash and record.get("chain_hash") == chain_hash:
+                previous = records[idx - 1].get("chain_hash") if idx > 0 else None
+                if chain_hash != _chain_hash(previous if isinstance(previous, str) else None, bundle_hash):
+                    return False
+                valid, _ = verify_worm_chain(records, signing_key=self._signing_key)
+                return valid
+        return False
 
 
 # Global exporter instance
@@ -474,8 +661,11 @@ async def export_audit_endpoint(
     return AuditExportResponse(**bundle.to_dict())
 
 
-def verify_audit_bundle(bundle_data: dict) -> bool:
-    """Verify a bundle's integrity (for external auditors)."""
+def verify_audit_bundle(
+    bundle_data: dict,
+    previous_chain_hash: Optional[str] = None,
+) -> bool:
+    """Verify a bundle's integrity and chain link (for external auditors)."""
     bundle = AuditBundle(
         ticket_id=bundle_data["ticket_id"],
         ticket=bundle_data["ticket"],
@@ -486,7 +676,7 @@ def verify_audit_bundle(bundle_data: dict) -> bool:
         chain_hash=bundle_data.get("chain_hash"),
         cloud_url=bundle_data.get("cloud_url"),
     )
-    return _exporter.verify_bundle(bundle)
+    return _exporter.verify_bundle(bundle, previous_chain_hash=previous_chain_hash)
 
 
 # Dev helper: generate a signing key
