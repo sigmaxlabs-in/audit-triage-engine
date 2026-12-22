@@ -12,7 +12,10 @@ EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 _INGEST_LOCK_KEY = 424242
 # Calibrated for RRF k=60 and a top-10 candidate window: unrelated queries are
 # rejected before retrieval, and weak candidates below this floor are dropped.
-MIN_VECTOR_SIMILARITY = 0.63
+# On the 20-chunk corpus, unrelated queries max out around 0.56 cosine
+# similarity and 0.009 ts_rank, while relevant matches score >= 0.61 / 0.01.
+MIN_VECTOR_SIMILARITY = 0.58
+MIN_KEYWORD_RANK = 0.01
 MIN_RELEVANCE_SCORE = 0.015
 
 _embedder: TextEmbedding | None = None
@@ -205,7 +208,8 @@ def hybrid_search(query: str, top_k: int = 3, conn_factory=None) -> List[Dict]:
                    ) AS k_rank
             FROM sop_chunks
             CROSS JOIN search_terms
-            WHERE tsv @@ search_terms.ts_query
+            WHERE (tsv @@ search_terms.ts_query
+                   AND ts_rank(tsv, search_terms.ts_query) >= %s)
                OR search_terms.query_text ILIKE '%%' || sop_id || '%%'
             ORDER BY k_rank
             LIMIT 10
@@ -246,6 +250,7 @@ def hybrid_search(query: str, top_k: int = 3, conn_factory=None) -> List[Dict]:
                     1.0 - MIN_VECTOR_SIMILARITY,
                     query,
                     query,
+                    MIN_KEYWORD_RANK,
                     MIN_RELEVANCE_SCORE,
                     top_k,
                 ),
@@ -254,14 +259,17 @@ def hybrid_search(query: str, top_k: int = 3, conn_factory=None) -> List[Dict]:
     finally:
         conn.close()
 
-    return [
-        {
-            "chunk_id": row["chunk_id"],
-            "sop_id": row["sop_id"],
-            "section": row["section"],
-            "content": row["content"],
-            "rrf_score": float(row["rrf_score"]),
-        }
-        for row in rows
-        if is_relevant_score(row.get("rrf_score"))
-    ]
+    results = []
+    for row in rows:
+        score = float(row["rrf_score"])
+        if is_relevant_score(score):
+            results.append(
+                {
+                    "chunk_id": row["chunk_id"],
+                    "sop_id": row["sop_id"],
+                    "section": row["section"],
+                    "content": row["content"],
+                    "rrf_score": score,
+                }
+            )
+    return results

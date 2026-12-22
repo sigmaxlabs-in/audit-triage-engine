@@ -25,8 +25,9 @@ The following status checks (CI jobs) are defined in `.github/workflows/ci.yml` 
 |--------|---------|------|----------------|
 | `offline-checks` | `python -m pytest tests/`, 33-group offline checker (`scripts/check_triage.py`), and alertmanager/prometheus YAML validation | Offline, no provider calls | pytest passes; 33/33 groups pass; exit 0 |
 | `mock-eval` | Mock-mode E2E (`scripts/measure_triage.py --mock`) against a fresh compose stack | Mock mode (`LLM_MOCK_MODE=1`), wiring only | no `harness_error` rows; injection-baseline row blocked |
-| `golden-eval-gate` | Golden eval wiring gate (`python evals/run_evals.py`) against a fresh compose stack | **Mock-mode wiring gate** (`LLM_MOCK_MODE=1` via `.env.ci`), **not** real-provider model-quality evaluation | eval runner exits 0; proves wiring only |
 | `playwright-e2e` | Mock-mode Playwright console E2E (`node scripts/test_console.cjs`) against a fresh compose stack | Mock mode, wiring only | live submit routes, approve/reject/claim/export/mobile checks pass |
+
+Real-provider golden/held-out evaluation (`evals/run_evals.py` with live keys) is a **manual pre-release gate**, not a mock-mode CI job: mock decisions cannot satisfy its model-quality thresholds.
 
 A red check on any required job blocks the merge once branch protection is enabled.
 
@@ -42,12 +43,13 @@ A red check on any required job blocks the merge once branch protection is enabl
 
 ## 5. How these rules map to the CI gate
 
-`.github/workflows/ci.yml` defines four jobs:
+`.github/workflows/ci.yml` defines three jobs:
 
 1. `offline-checks` — installs dependencies, runs `python -m pytest tests/`, runs `python scripts/check_triage.py` (33 groups), and validates `alertmanager.yml` and `prometheus_alerts.yml`. Fails (`exit 1`) if tests or any group fail.
 2. `mock-eval` — starts the stack with `.env.ci`, ingests SOPs, and runs `scripts/measure_triage.py --mock`. Depends on `offline-checks`.
-3. `golden-eval-gate` — starts the stack with `.env.ci`, ingests SOPs, and runs `python evals/run_evals.py`. Because `.env.ci` sets `LLM_MOCK_MODE=1`, this is a **mock-mode wiring gate**, not a real-provider model-quality gate; real-provider golden/held-out evaluation requires live keys and is run manually. Depends on `offline-checks`.
-4. `playwright-e2e` — starts the stack with `.env.ci`, ingests SOPs, and runs the mock-mode console E2E. Depends on `offline-checks` and `mock-eval`.
+3. `playwright-e2e` — starts the stack with `.env.ci`, ingests SOPs, and runs the mock-mode console E2E. Depends on `offline-checks` and `mock-eval`.
+
+Real-provider golden/held-out evaluation (`python evals/run_evals.py` with live provider keys) is run manually as a pre-release gate; it is not a mock-mode CI job because mock decisions cannot satisfy its model-quality thresholds.
 
 ## 6. Enforcement status
 

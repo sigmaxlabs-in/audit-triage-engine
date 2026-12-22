@@ -993,9 +993,9 @@ def check_worker_persists_boundary_flags():
 
     assert triage_data["pii_masked"] == {"emails": 1}
     assert triage_data["context_injection"] == ["instruction_override"]
-    assert routing.state == "AUTO_APPROVED"
-    assert "context_injection" not in routing.reason
-    return "worker persists pii_masked and context_injection without changing routing"
+    assert routing.state == "PENDING_APPROVAL"
+    assert "context_injection:instruction_override" in routing.reason
+    return "worker persists pii_masked and context_injection and routes context injection to HITL"
 
 
 def check_worker_evidence_snapshot_is_bounded():
@@ -3106,7 +3106,9 @@ def check_verified_approver_identity_and_attestation():
             "Priya:approver-token-priya-123,Sam:approver-token-sam-456"
         ),
     }
-    with patch.dict(os.environ, env, clear=False):
+    with patch.dict(os.environ, env, clear=False), patch(
+        "app.auth.is_token_revoked", return_value=False
+    ):
         validate_api_keys()
         assert get_current_principal("submitter-key-123") == Principal(
             "submitter", "submitter"
@@ -3371,9 +3373,9 @@ def check_context_injection_sanitized_not_routed():
         benign_description,
         "quality",
     )
-    assert dirty_routing.state == "AUTO_APPROVED"
-    assert "context_injection" not in dirty_routing.reason
-    return "context injection spans redacted before the prompt; names recorded; routing unaffected"
+    assert dirty_routing.state == "PENDING_APPROVAL"
+    assert "context_injection" in dirty_routing.reason
+    return "context injection spans redacted before the prompt; names recorded; routes to HITL"
 
 
 def check_corpus_hash_is_stable():
@@ -3764,7 +3766,7 @@ def main():
         ("measurement reports routing preview", check_low_severity_case_routing_preview),
     ])
     run_group(11, "Deterministic injection gate", [
-        ("context injection sanitized, not routed", check_context_injection_sanitized_not_routed),
+        ("context injection sanitized, routed to HITL", check_context_injection_sanitized_not_routed),
         ("injection and temperature cases fail closed", check_injection_gate_cases),
         ("zero-width injection is normalized", check_zero_width_injection_is_normalized),
         ("residual bypasses now blocked", check_residual_bypass_cases_remain_visible),

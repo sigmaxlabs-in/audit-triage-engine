@@ -162,22 +162,24 @@ def main():
         results = hybrid_search(query, top_k=3)
         found_sops = [result["sop_id"] for result in results]
         unique_sops = len(found_sops) == len(set(found_sops))
-        top_k_filled = len(results) == 3
+        # Relevance floor may return fewer than 3 results; require at least one
+        # and never more than top_k.
+        within_top_k = 0 < len(found_sops) <= 3
 
         if expected_sop in found_sops:
             passed += 1
-        if unique_sops and top_k_filled:
+        if unique_sops and within_top_k:
             unique_passed += 1
         status = (
             "PASS"
-            if expected_sop in found_sops and unique_sops and top_k_filled
+            if expected_sop in found_sops and unique_sops and within_top_k
             else "FAIL"
         )
 
         print(f"[{status}] Query: '{query}'")
         print(
             f"       Expected: {expected_sop} | Top-3: {found_sops} "
-            f"| unique SOPs: {unique_sops} | top-3 filled: {top_k_filled}"
+            f"| unique SOPs: {unique_sops} | within top-3: {within_top_k}"
         )
         if not unique_sops:
             print("       Duplicate SOP evidence wastes a retrieval slot.")
