@@ -1,6 +1,7 @@
 import hashlib
+import math
 from pathlib import Path
-from typing import Dict, List
+from typing import Any, Dict, List
 
 from fastembed import TextEmbedding
 from pgvector.psycopg import register_vector
@@ -9,6 +10,10 @@ from app.db import get_conn
 
 EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 _INGEST_LOCK_KEY = 424242
+# Calibrated for RRF k=60 and a top-10 candidate window: unrelated queries are
+# rejected before retrieval, and weak candidates below this floor are dropped.
+MIN_VECTOR_SIMILARITY = 0.63
+MIN_RELEVANCE_SCORE = 0.015
 
 _embedder: TextEmbedding | None = None
 
@@ -156,14 +161,30 @@ def ingest_sops(*, force: bool = False) -> Dict:
         conn.close()
 
 
+def is_relevant_score(score: Any) -> bool:
+    return (
+        not isinstance(score, bool)
+        and isinstance(score, (int, float))
+        and math.isfinite(score)
+        and score >= MIN_RELEVANCE_SCORE
+    )
+
+
 def hybrid_search(query: str, top_k: int = 3, conn_factory=None) -> List[Dict]:
     q_vec = list(get_embedder().embed([query]))[0].tolist()
     sql = """
-        WITH vec_search AS (
-            SELECT chunk_id,
-                   ROW_NUMBER() OVER (ORDER BY embedding <=> %s::vector) AS v_rank
-            FROM sop_chunks
-            ORDER BY embedding <=> %s::vector
+        WITH query_vec AS (
+            SELECT %s::vector AS embedding
+        ),
+        vec_search AS (
+            SELECT sc.chunk_id,
+                   ROW_NUMBER() OVER (
+                       ORDER BY sc.embedding <=> qv.embedding
+                   ) AS v_rank
+            FROM sop_chunks sc
+            CROSS JOIN query_vec qv
+            WHERE sc.embedding <=> qv.embedding <= %s
+            ORDER BY sc.embedding <=> qv.embedding
             LIMIT 10
         ),
         search_terms AS (
@@ -196,6 +217,7 @@ def hybrid_search(query: str, top_k: int = 3, conn_factory=None) -> List[Dict]:
             FROM sop_chunks sc
             LEFT JOIN vec_search v ON sc.chunk_id = v.chunk_id
             LEFT JOIN kw_search k ON sc.chunk_id = k.chunk_id
+            WHERE v.chunk_id IS NOT NULL OR k.chunk_id IS NOT NULL
         ),
         ranked_results AS (
             SELECT scored_results.*,
@@ -204,6 +226,7 @@ def hybrid_search(query: str, top_k: int = 3, conn_factory=None) -> List[Dict]:
                        ORDER BY rrf_score DESC, chunk_id
                    ) AS sop_rank
             FROM scored_results
+            WHERE rrf_score > 0 AND rrf_score >= %s
         )
         SELECT chunk_id, sop_id, section, content, rrf_score
         FROM ranked_results
@@ -216,7 +239,17 @@ def hybrid_search(query: str, top_k: int = 3, conn_factory=None) -> List[Dict]:
     try:
         register_vector(conn)
         with conn.cursor() as cur:
-            cur.execute(sql, (q_vec, q_vec, query, query, top_k))
+            cur.execute(
+                sql,
+                (
+                    q_vec,
+                    1.0 - MIN_VECTOR_SIMILARITY,
+                    query,
+                    query,
+                    MIN_RELEVANCE_SCORE,
+                    top_k,
+                ),
+            )
             rows = cur.fetchall()
     finally:
         conn.close()
@@ -230,4 +263,5 @@ def hybrid_search(query: str, top_k: int = 3, conn_factory=None) -> List[Dict]:
             "rrf_score": float(row["rrf_score"]),
         }
         for row in rows
+        if is_relevant_score(row.get("rrf_score"))
     ]

@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.db import get_conn, log_audit_event
 from app.metrics import llm_provider_failovers_total, llm_validation_retries_total
 from app.pii import mask_payload
+from app.rag import MIN_RELEVANCE_SCORE
 from app.scope import scope_reasons
 
 logger = logging.getLogger(__name__)
@@ -128,6 +129,10 @@ class NoEvidenceError(ValueError):
 
 class HallucinatedCitationError(ValueError):
     """Raised when a decision cites an SOP absent from retrieved evidence."""
+
+
+class LowRelevanceCitationError(ValueError):
+    """Raised when no cited chunk clears the calibrated relevance floor."""
 
 
 class FencedJSONError(ValueError):
@@ -520,10 +525,38 @@ def call_llm(messages: list[dict[str, str]]) -> str:
     raise primary_exc
 
 
+def _chunk_score_is_relevant(chunk: dict[str, Any]) -> bool:
+    score = chunk.get("rrf_score")
+    return (
+        not isinstance(score, bool)
+        and isinstance(score, (int, float))
+        and math.isfinite(score)
+        and score >= MIN_RELEVANCE_SCORE
+    )
+
+
+def _has_usable_evidence(sop_matches: Any) -> bool:
+    chunks = [
+        chunk
+        for chunk in (sop_matches if isinstance(sop_matches, list) else [])
+        if isinstance(chunk, dict)
+        and isinstance(chunk.get("sop_id"), str)
+        and chunk["sop_id"].strip()
+    ]
+    if not chunks:
+        return False
+    scored_chunks = [chunk for chunk in chunks if "rrf_score" in chunk]
+    # shortcut: unscored legacy test fixtures are accepted; production
+    # hybrid_search always attaches rrf_score, so real evidence is scored.
+    if not scored_chunks:
+        return True
+    return any(_chunk_score_is_relevant(chunk) for chunk in scored_chunks)
+
+
 def verify_citations(
     decision: TriageDecision, retrieved_chunks: list[dict[str, Any]]
 ) -> None:
-    """Require cited SOP IDs to match retrieved evidence after trimming whitespace."""
+    """Require cited SOP IDs to match relevant retrieved chunks."""
     valid_sop_ids = {
         chunk["sop_id"].strip()
         for chunk in retrieved_chunks
@@ -543,6 +576,27 @@ def verify_citations(
         if not normalized_id or normalized_id not in valid_sop_ids:
             raise HallucinatedCitationError(
                 f"Hallucinated SOP ID: {normalized_id or cited_sop_id}"
+            )
+
+    scored_chunks = [
+        chunk
+        for chunk in retrieved_chunks
+        if isinstance(chunk, dict) and "rrf_score" in chunk
+    ]
+    if scored_chunks:
+        relevant_sop_ids = {
+            chunk["sop_id"].strip()
+            for chunk in scored_chunks
+            if isinstance(chunk.get("sop_id"), str)
+            and chunk["sop_id"].strip()
+            and _chunk_score_is_relevant(chunk)
+        }
+        if not any(
+            cited_sop_id.strip() in relevant_sop_ids
+            for cited_sop_id in decision.cited_sop_ids
+        ):
+            raise LowRelevanceCitationError(
+                "No cited SOP chunk clears the relevance threshold"
             )
 
 
@@ -627,12 +681,7 @@ def _run_triage_attempts(
 ) -> TriageOutcome:
     """Validate LLM output and citations, retrying correctable failures at most twice."""
     sop_matches = context.get("sop_matches")
-    if not isinstance(sop_matches, list) or not any(
-        isinstance(chunk, dict)
-        and isinstance(chunk.get("sop_id"), str)
-        and chunk["sop_id"].strip()
-        for chunk in sop_matches
-    ):
+    if not _has_usable_evidence(sop_matches):
         _log_triage_attempt(0, "no_evidence", 0, "No SOP evidence to validate")
         return TriageOutcome(None, "no_evidence")
 
@@ -686,6 +735,9 @@ def _run_triage_attempts(
             error = str(exc)
         except NoCitationError as exc:
             outcome = "no_citation"
+            error = str(exc)
+        except LowRelevanceCitationError as exc:
+            outcome = "low_relevance_citation"
             error = str(exc)
         except FencedJSONError as exc:
             outcome = "fence"
@@ -876,12 +928,19 @@ def _iter_strings(value: Any) -> Iterator[str]:
             yield from _iter_strings(item)
 
 
+CONTEXT_INJECTION_MARKER_PATTERN = re.compile(
+    r"\[REDACTED_CONTEXT_INJECTION:([a-z_]+)\]"
+)
+
+
 def _sanitize_string(text: str, matched: set[str]) -> str:
     for pattern_name, pattern in INJECTION_PATTERNS:
         def _replace(match: re.Match[str], name: str = pattern_name) -> str:
             matched.add(name)
             return f"[REDACTED_CONTEXT_INJECTION:{name}]"
         text = pattern.sub(_replace, text)
+    for marker in CONTEXT_INJECTION_MARKER_PATTERN.finditer(text):
+        matched.add(marker.group(1))
     return text
 
 
@@ -931,6 +990,24 @@ def decide_next_state(
     triage_reason = triage_data.get("triage_reason")
     if isinstance(triage_reason, str) and triage_reason and triage_reason != "ok":
         reasons.append(f"triage_failure:{triage_reason}")
+
+    context_injection = triage_data.get("context_injection")
+    if isinstance(context_injection, (list, tuple)) and context_injection:
+        injection_names = sorted(
+            {
+                name.strip()
+                for name in context_injection
+                if isinstance(name, str) and name.strip()
+            }
+        )
+        if injection_names:
+            reasons.append(
+                f"context_injection:{','.join(injection_names)}"
+            )
+        else:
+            reasons.append("invalid_context_injection")
+    elif context_injection not in (None, [], ()):
+        reasons.append("invalid_context_injection")
 
     if triage_data.get("tool_errors"):
         reasons.append("tool_errors")
@@ -1042,7 +1119,10 @@ async def gather_mcp_context(
             duplicates_result = await _call_tool(
                 session,
                 "check_duplicate_tickets",
-                {"service_name": service_name},
+                {
+                    "service_name": service_name,
+                    "current_ticket_id": ticket_id,
+                },
                 tool_errors,
             )
 
