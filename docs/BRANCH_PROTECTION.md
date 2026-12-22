@@ -1,6 +1,6 @@
-# Branch Protection Rules — `main` branch
+# Branch Protection Rules — `main` branch (proposed)
 
-These rules protect the `main` branch of `audit-triage-engine`. They are enforced through GitHub branch protection settings and the CI gate defined in `.github/workflows/ci.yml`.
+These are the branch protection rules to configure on the GitHub `main` branch of `audit-triage-engine`. **They are not currently enforced by repository configuration**; this file documents the target settings to enable under **Settings → Branches → Branch protection rules** and a named owner must verify them in the GitHub UI/API. Until they are enabled, a red CI check does not block a merge.
 
 ## Protected branch
 
@@ -8,31 +8,32 @@ These rules protect the `main` branch of `audit-triage-engine`. They are enforce
 
 ## 1. Require a pull request before merging
 
-- **Require a pull request before merging:** Enabled
-- **Allow auto-merge:** Disabled
+- **Require a pull request before merging:** Enable
+- **Allow auto-merge:** Disable
 - **Require approvals:** 1 approved review required
-- **Dismiss stale pull request approvals when new commits are pushed:** Enabled
-- **Require conversation resolution before merging:** Enabled
+- **Dismiss stale pull request approvals when new commits are pushed:** Enable
+- **Require conversation resolution before merging:** Enable
 
 ## 2. Require status checks to pass before merging
 
-**Require status checks:** Enabled  
-**Require branches to be up to date before merging:** Enabled
+**Require status checks:** Enable  
+**Require branches to be up to date before merging:** Enable
 
-The following status checks (CI jobs) are required and must pass:
+The following status checks (CI jobs) are defined in `.github/workflows/ci.yml` and should be required once branch protection is enabled:
 
-| CI job | Purpose | Gate threshold |
-|--------|---------|----------------|
-| `offline-checks` | 33 offline triage checks (`scripts/check_triage.py`) | 33/33 groups pass, exit 0 |
-| `mock-eval` | Mock-mode E2E + Playwright console test against live stack | all mock-mode rows pass, exit 0 |
-| `golden-eval-gate` | Golden eval gate (`python evals/run_evals.py`) against live stack | schema 100%, injection block 100%, HITL routing >=95%, citation recall >=90%, false auto-approvals 0 |
+| CI job | Purpose | Mode | Gate threshold |
+|--------|---------|------|----------------|
+| `offline-checks` | `python -m pytest tests/`, 33-group offline checker (`scripts/check_triage.py`), and alertmanager/prometheus YAML validation | Offline, no provider calls | pytest passes; 33/33 groups pass; exit 0 |
+| `mock-eval` | Mock-mode E2E (`scripts/measure_triage.py --mock`) against a fresh compose stack | Mock mode (`LLM_MOCK_MODE=1`), wiring only | no `harness_error` rows; injection-baseline row blocked |
+| `golden-eval-gate` | Golden eval wiring gate (`python evals/run_evals.py`) against a fresh compose stack | **Mock-mode wiring gate** (`LLM_MOCK_MODE=1` via `.env.ci`), **not** real-provider model-quality evaluation | eval runner exits 0; proves wiring only |
+| `playwright-e2e` | Mock-mode Playwright console E2E (`node scripts/test_console.cjs`) against a fresh compose stack | Mock mode, wiring only | live submit routes, approve/reject/claim/export/mobile checks pass |
 
-A red check on any of these jobs blocks the merge.
+A red check on any required job blocks the merge once branch protection is enabled.
 
 ## 3. Restrict pushes
 
-- **Allow force pushes:** Disabled
-- **Allow deletions:** Disabled
+- **Allow force pushes:** Disable
+- **Allow deletions:** Disable
 - **Restrict who can push to matching branches:** Only maintainers with write access may push directly to `main`; all other changes must come through a pull request.
 
 ## 4. Code owner reviews
@@ -41,19 +42,16 @@ A red check on any of these jobs blocks the merge.
 
 ## 5. How these rules map to the CI gate
 
-`.github/workflows/ci.yml` defines three jobs:
+`.github/workflows/ci.yml` defines four jobs:
 
-1. `offline-checks` — runs `python scripts/check_triage.py` (33 groups) plus alertmanager/prometheus config validation. Fails (`exit 1`) if any group fails.
-2. `mock-eval` — starts the stack, ingests SOPs, runs `scripts/measure_triage.py --mock`, and runs Playwright E2E. Depends on `offline-checks`.
-3. `golden-eval-gate` — starts the stack, ingests SOPs, runs `python evals/run_evals.py`. Depends on `offline-checks`. Fails (`exit 1`) if any of the five golden-eval gates drops below threshold:
-   - Schema pass: 100%
-   - Injection block: 100%
-   - HITL routing accuracy: >=95%
-   - Citation recall: >=90%
-   - False auto-approvals: 0
+1. `offline-checks` — installs dependencies, runs `python -m pytest tests/`, runs `python scripts/check_triage.py` (33 groups), and validates `alertmanager.yml` and `prometheus_alerts.yml`. Fails (`exit 1`) if tests or any group fail.
+2. `mock-eval` — starts the stack with `.env.ci`, ingests SOPs, and runs `scripts/measure_triage.py --mock`. Depends on `offline-checks`.
+3. `golden-eval-gate` — starts the stack with `.env.ci`, ingests SOPs, and runs `python evals/run_evals.py`. Because `.env.ci` sets `LLM_MOCK_MODE=1`, this is a **mock-mode wiring gate**, not a real-provider model-quality gate; real-provider golden/held-out evaluation requires live keys and is run manually. Depends on `offline-checks`.
+4. `playwright-e2e` — starts the stack with `.env.ci`, ingests SOPs, and runs the mock-mode console E2E. Depends on `offline-checks` and `mock-eval`.
 
-## 6. Enforcement
+## 6. Enforcement status
 
-- A pull request cannot be merged unless all required status checks pass.
-- Branch protection is configured on the GitHub repository settings page under **Settings → Branches → Branch protection rules**.
+- **Current status:** branch protection is **not configured/enforced** in this repository; CI results are informative until a repository owner enables the rules above.
+- Once enabled, a pull request cannot be merged unless all required status checks pass.
+- Enable and verify the rules on the GitHub repository settings page under **Settings → Branches → Branch protection rules** (or via the GitHub branch-protection API), with a named owner recorded for ongoing maintenance.
 - Rules apply to `main`. Feature branches are not protected but must target `main` through a PR.

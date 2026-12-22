@@ -73,6 +73,7 @@ def test_honorific_name_masked():
     text = "Dr. Sarah Johnson reviewed the batch."
     masked, counts = mask_payload({"description": text})
     assert "Sarah" not in masked["description"]
+    assert "Johnson" not in masked["description"]
     assert counts["names"] >= 1
 
 
@@ -105,6 +106,37 @@ def test_stoplist_avoids_non_name_false_positives():
     assert "Quality Approver" in masked["description"]
     assert "Adjacent Grade" in masked["description"]
     assert counts.get("names", 0) == 0
+
+
+def test_domain_phrases_not_masked():
+    for phrase in (
+        "Change Control request",
+        "Maintenance Schedule update",
+        "Deviation Report",
+        "Quality Approver notified",
+    ):
+        masked, counts = mask_payload({"description": phrase})
+        assert phrase in masked["description"], f"domain phrase redacted: {phrase!r} -> {masked['description']!r}"
+        assert counts.get("names", 0) == 0, counts
+
+
+def test_other_domain_phrases_not_masked():
+    text = (
+        "Preventive Action plan, Data Integrity review, Deviation Management, "
+        "Aseptic Processing, Security Lead and Aseptic Processing."
+    )
+    masked, counts = mask_payload({"description": text})
+    assert masked["description"] == text
+    assert counts.get("names", 0) == 0, counts
+
+
+def test_domain_phrase_and_person_name_in_same_text():
+    text = "Sarah Johnson submitted a Change Control request and notified the Quality Approver."
+    masked, counts = mask_payload({"description": text})
+    assert "Sarah Johnson" not in masked["description"]
+    assert "Change Control request" in masked["description"]
+    assert "Quality Approver" in masked["description"]
+    assert counts["names"] == 1
 
 
 def test_all_patterns_together():
