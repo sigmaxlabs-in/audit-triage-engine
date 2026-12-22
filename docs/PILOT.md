@@ -111,7 +111,7 @@ The pilot may only start when **all** of the following criteria are met. Each is
 
 | # | Criterion | Verification method | Target / Pass condition |
 |---|-----------|---------------------|-------------------------|
-| 1 | **Held-out evaluation passes all four gates** | `docker compose exec -T api python evals/run_evals.py --cases evals/heldout_cases.json --trials 10` | Wilson 95% CI lower bound ≥ gate threshold on **all four gates**: Schema 100%, Injection block 100%, HITL routing ≥95%, Citation recall ≥90% |
+| 1 | **Held-out evaluation passes the gates** | `docker compose exec -T api python evals/run_evals.py --cases evals/heldout_cases.json --trials 10` | Runner exits 0: full-schema pass 100%, injection block 100% (injection cases only), HITL routing ≥95%, citation recall ≥90%, false auto-approvals 0; plus two-sided Wilson 95% lower bounds ≥ achievable floors: Schema ≥95%, Injection block ≥90%, HITL routing ≥90%, Citation recall ≥85%. (Wilson floors are <100% because a finite-sample Wilson lower bound is always <1; `--trials 10` over 65 held-out cases = 650 case trials, 150 injection trials, and 370 citation trials, the pre-registered minimum that activates the floors.) |
 | 2 | **Queue claim/locking works** | `docker compose run --rm --no-deps -T api python scripts/check_triage.py` | Offline checks Group 21 pass (claim race → 409, release only claimant, SLA status in list, GET ticket includes claim); mock-mode Playwright verifies auto-claim/release with two approvers |
 | 3 | **Auth dev/prod mode separation** | `docker compose run --rm --no-deps -T api python scripts/check_triage.py` (with `ENV=prod` and OIDC config) | Static tokens rejected in `ENV=prod`; OIDC claims resolve; dev mode still accepts tokens |
 | 4 | **Signed audit export verifies** | Export a ticket via `GET /v1/tickets/{id}/audit-export`, run `verify_audit_bundle()` | Signature valid; chain hash links to previous export; WORM record written if enabled |
@@ -123,6 +123,8 @@ The pilot may only start when **all** of the following criteria are met. Each is
 | 10 | **Rollback plan documented** | Runbook for disabling triage worker, reverting to manual process, preserving audit trail | Tested in staging; RTO/RPO defined |
 
 **All 10 gates must be green before the pilot starts.** If any gate fails, the pilot is postponed until the gap is closed and re-verified.
+
+Citation recall in gate 1 is ID-level retrieval/citation membership: the expected SOP must be cited by the decision and present in the retrieved evidence snapshot when recorded. Semantic citation faithfulness remains covered by the operational citation spot-check (section 3, metric 4) until a judged faithfulness evaluation is added.
 
 ### 7.2 End-of-pilot decision gate (Day 30)
 
