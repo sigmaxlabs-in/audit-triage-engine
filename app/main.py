@@ -14,11 +14,12 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
-from app.auth import get_current_role, require_approver, validate_api_keys, Principal
+from app.auth import validate_api_keys, Principal
 from app.auth_oidc import (
     get_current_principal_hybrid,
-    require_approver_hybrid,
-    require_mfa,
+    get_current_role,
+    require_approver,
+    validate_production_auth,
 )
 from app.audit_export import AuditExportResponse, export_audit_endpoint
 from app.agent import VALID_TRANSITIONS
@@ -119,6 +120,7 @@ def enqueue_ticket(ticket_id: str):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     try:
+        validate_production_auth()
         validate_api_keys()
         for attempt in range(5):
             try:
@@ -215,7 +217,7 @@ def create_ticket(
     payload: TicketCreate,
     response: Response,
     idempotency_key: str = Header(..., alias="Idempotency-Key"),
-    role: str = Depends(get_current_role),
+    principal: Principal = Depends(get_current_principal_hybrid),
 ):
     ticket_id = uuid.uuid4()
     conn = get_conn()
@@ -280,8 +282,12 @@ def create_ticket(
             ticket_id,
             None,
             "RECEIVED",
-            role,
-            {"service": payload.service_name},
+            principal.actor_id,
+            {
+                "service": payload.service_name,
+                "requester": principal.actor_id,
+                "role": principal.role,
+            },
         )
         conn.commit()
         enqueue_ticket(str(ticket_id))
@@ -467,7 +473,33 @@ def get_ticket(
 
     ticket_payload = dict(ticket)
     ticket_payload["claim"] = claim_info
+    if _role != "approver":
+        ticket_payload.pop("description", None)
+        ticket_payload.pop("idempotency_key", None)
+        audit_events = []
     return {"ticket": ticket_payload, "audit_events": audit_events}
+
+
+def _ensure_not_requester(conn, ticket_id: uuid.UUID, actor_id: str) -> None:
+    """Block the recorded requester from reviewing their own ticket."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT COALESCE(details->>'requester', actor) AS requester
+            FROM audit_events
+            WHERE ticket_id = %s AND to_state = 'RECEIVED'
+            ORDER BY seq ASC
+            LIMIT 1
+            """,
+            (ticket_id,),
+        )
+        row = cur.fetchone()
+    requester = row.get("requester") if row else None
+    if requester and requester == actor_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Requester cannot approve or reject their own ticket",
+        )
 
 
 @app.post("/v1/tickets/{ticket_id}/approve")
@@ -475,10 +507,10 @@ def approve_ticket(
     ticket_id: uuid.UUID,
     payload: ApproveRequest,
     actor_id: str = Depends(require_approver),
-    _mfa: Principal = Depends(require_mfa),
 ):
     conn = get_conn()
     try:
+        _ensure_not_requester(conn, ticket_id, actor_id)
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -539,10 +571,10 @@ def reject_ticket(
     ticket_id: uuid.UUID,
     payload: RejectRequest,
     actor_id: str = Depends(require_approver),
-    _mfa: Principal = Depends(require_mfa),
 ):
     conn = get_conn()
     try:
+        _ensure_not_requester(conn, ticket_id, actor_id)
         with conn.cursor() as cur:
             cur.execute(
                 """

@@ -1,0 +1,226 @@
+"""Unit tests for production auth, approval MFA, and token lifecycle."""
+
+import asyncio
+import hashlib
+
+import pytest
+from fastapi import HTTPException
+
+import app.auth as auth
+import app.auth_oidc as oidc
+from app.auth import Principal
+
+
+class FakeRedis:
+    def __init__(self):
+        self.sets = {}
+
+    def sismember(self, key, member):
+        return member in self.sets.get(key, set())
+
+    def sadd(self, key, member):
+        self.sets.setdefault(key, set()).add(member)
+        return 1
+
+
+@pytest.fixture
+def fake_redis(monkeypatch):
+    redis = FakeRedis()
+    monkeypatch.setattr(auth, "_get_redis", lambda: redis)
+    return redis
+
+
+@pytest.fixture(autouse=True)
+def default_roles(monkeypatch):
+    monkeypatch.setattr(oidc, "MFA_REQUIRED_ROLES", {"approver", "admin"})
+
+
+def set_mode(monkeypatch, mode):
+    monkeypatch.setenv("ENV", mode)
+    monkeypatch.setattr(oidc, "ENV", mode)
+
+
+def configure_static_keys(monkeypatch):
+    monkeypatch.setenv("SUBMITTER_API_KEY", "submitter-key-123")
+    monkeypatch.setenv("APPROVER_TOKENS", "Priya:approver-token-priya-123")
+
+
+def test_dev_static_approver_token_accepted(monkeypatch, fake_redis):
+    set_mode(monkeypatch, "dev")
+    configure_static_keys(monkeypatch)
+
+    assert auth.get_current_principal("approver-token-priya-123") == Principal(
+        "approver", "Priya"
+    )
+    hybrid = asyncio.run(
+        oidc.get_current_principal_hybrid(x_api_key="approver-token-priya-123")
+    )
+    assert oidc.require_approver(hybrid) == "Priya"
+
+
+def test_prod_static_approver_token_rejected(monkeypatch, fake_redis):
+    set_mode(monkeypatch, "prod")
+    configure_static_keys(monkeypatch)
+
+    with pytest.raises(HTTPException) as exc:
+        auth.get_current_principal("approver-token-priya-123")
+    assert exc.value.status_code == 401
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            oidc.get_current_principal_hybrid(x_api_key="approver-token-priya-123")
+        )
+    assert exc.value.status_code == 401
+
+
+def test_prod_oidc_mfa_success(monkeypatch):
+    set_mode(monkeypatch, "prod")
+
+    async def resolve(_token):
+        return oidc.OIDCClaims(
+            sub="alice",
+            roles=["approver"],
+            mfa_verified=True,
+        )
+
+    monkeypatch.setattr(oidc, "resolve_oidc_claims", resolve)
+    principal = asyncio.run(
+        oidc.get_current_principal_hybrid(x_api_key="oidc:valid-token")
+    )
+    assert principal == Principal("approver", "alice", mfa_verified=True)
+    assert oidc.require_approver(principal) == "alice"
+
+
+def test_prod_oidc_mfa_failure_rejected(monkeypatch):
+    set_mode(monkeypatch, "prod")
+
+    async def resolve(_token):
+        return oidc.OIDCClaims(
+            sub="alice",
+            roles=["approver"],
+            mfa_verified=False,
+        )
+
+    monkeypatch.setattr(oidc, "resolve_oidc_claims", resolve)
+    principal = asyncio.run(
+        oidc.get_current_principal_hybrid(x_api_key="oidc:valid-token")
+    )
+    with pytest.raises(HTTPException) as exc:
+        oidc.require_approver(principal)
+    assert exc.value.status_code == 403
+
+
+def test_actor_id_mapping(monkeypatch):
+    set_mode(monkeypatch, "dev")
+    principal = Principal("approver", "Priya", mfa_verified=True)
+    assert oidc.require_approver_hybrid(principal) == "Priya"
+    assert oidc.require_approver(principal) == "Priya"
+
+
+def test_revocation_fail_closed_when_redis_unavailable(monkeypatch):
+    monkeypatch.setattr(auth, "_get_redis", lambda: None)
+    assert auth.is_token_revoked("approver-token-priya-123") is True
+
+
+def test_revocation_fail_closed_when_redis_errors(monkeypatch):
+    class BrokenRedis:
+        def sismember(self, _key, _member):
+            raise RuntimeError("redis unavailable")
+
+    monkeypatch.setattr(auth, "_get_redis", lambda: BrokenRedis())
+    assert auth.is_token_revoked("approver-token-priya-123") is True
+
+
+def test_static_auth_rejects_when_revocation_check_unavailable(monkeypatch):
+    set_mode(monkeypatch, "dev")
+    configure_static_keys(monkeypatch)
+    monkeypatch.setattr(auth, "_get_redis", lambda: None)
+
+    with pytest.raises(HTTPException) as exc:
+        auth.get_current_principal("approver-token-priya-123")
+    assert exc.value.status_code == 401
+
+
+def test_revoked_tokens_stored_hashed(monkeypatch, fake_redis):
+    token = "approver-token-priya-123"
+    assert auth.revoke_approver_token(token) is True
+
+    members = fake_redis.sets[auth.REVOKED_TOKENS_KEY]
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    assert digest in members
+    assert token not in members
+    assert auth.is_token_revoked(token) is True
+
+
+def test_validate_production_auth_rejects_missing_oidc(monkeypatch):
+    set_mode(monkeypatch, "prod")
+    monkeypatch.setattr(oidc, "OIDC_ISSUER", "")
+    monkeypatch.setattr(oidc, "OIDC_AUDIENCE", "")
+    monkeypatch.setattr(oidc, "OIDC_JWKS_URL", "")
+    monkeypatch.setenv("OIDC_ISSUER", "")
+    monkeypatch.setenv("OIDC_AUDIENCE", "")
+    monkeypatch.setenv("OIDC_JWKS_URL", "")
+    monkeypatch.setenv("MFA_REQUIRED_ROLES", "approver,admin")
+    monkeypatch.setenv("AUDIT_SIGNING_KEY", "x" * 64)
+
+    with pytest.raises(RuntimeError, match="OIDC"):
+        oidc.validate_production_auth()
+
+
+def test_validate_production_auth_rejects_missing_signing_key(monkeypatch):
+    set_mode(monkeypatch, "prod")
+    monkeypatch.setattr(oidc, "OIDC_ISSUER", "https://idp.example")
+    monkeypatch.setattr(oidc, "OIDC_AUDIENCE", "triage")
+    monkeypatch.setattr(oidc, "OIDC_JWKS_URL", "https://idp.example/jwks")
+    monkeypatch.setenv("OIDC_ISSUER", "https://idp.example")
+    monkeypatch.setenv("OIDC_AUDIENCE", "triage")
+    monkeypatch.setenv("OIDC_JWKS_URL", "https://idp.example/jwks")
+    monkeypatch.setenv("MFA_REQUIRED_ROLES", "approver,admin")
+    monkeypatch.setenv("AUDIT_SIGNING_KEY", "")
+
+    with pytest.raises(RuntimeError, match="AUDIT_SIGNING_KEY"):
+        oidc.validate_production_auth()
+
+
+def test_validate_production_auth_accepts_complete_config(monkeypatch):
+    set_mode(monkeypatch, "prod")
+    monkeypatch.setenv("OIDC_ISSUER", "https://idp.example")
+    monkeypatch.setenv("OIDC_AUDIENCE", "triage")
+    monkeypatch.setenv("OIDC_JWKS_URL", "https://idp.example/jwks")
+    monkeypatch.setenv("MFA_REQUIRED_ROLES", "approver,admin")
+    monkeypatch.setenv("AUDIT_SIGNING_KEY", "x" * 64)
+
+    oidc.validate_production_auth()
+
+
+def test_validate_production_auth_noop_in_dev(monkeypatch):
+    set_mode(monkeypatch, "dev")
+    monkeypatch.setenv("OIDC_ISSUER", "")
+    monkeypatch.setenv("AUDIT_SIGNING_KEY", "")
+
+    oidc.validate_production_auth()
+
+
+def test_self_requester_cannot_approve_own_ticket():
+    import app.main as main
+
+    class Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, _sql, _params):
+            return None
+
+        def fetchone(self):
+            return {"requester": "Priya"}
+
+    class Conn:
+        def cursor(self):
+            return Cursor()
+
+    with pytest.raises(HTTPException) as exc:
+        main._ensure_not_requester(Conn(), object(), "Priya")
+    assert exc.value.status_code == 403

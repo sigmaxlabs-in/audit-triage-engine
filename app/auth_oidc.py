@@ -1,13 +1,14 @@
 """OIDC/SSO/MFA/e-signature integration points for production auth."""
 
 import os
+import sys
 from dataclasses import dataclass
 from typing import Optional
 
 from fastapi import Depends, HTTPException, Header
 from jose import jwt, JWTError
 
-from app.auth import Principal, get_current_principal, parse_approver_tokens, validate_api_keys
+from app.auth import Principal, get_current_principal
 
 
 # Configuration (set via environment variables)
@@ -19,6 +20,63 @@ MFA_REQUIRED_ROLES = set(
 )
 E_SIGNATURE_PROVIDER = os.getenv("E_SIGNATURE_PROVIDER", "").strip()  # e.g., "docusign", "adobesign"
 ENV = os.getenv("ENV", "dev").strip()  # "dev" or "prod"
+
+
+def _is_prod() -> bool:
+    return ENV.strip().lower() == "prod" or os.getenv("ENV", "").strip().lower() == "prod"
+
+
+def _setting(name: str, module_value: str) -> str:
+    value = os.getenv(name)
+    if value is not None and value.strip():
+        return value.strip()
+    return module_value.strip()
+
+
+def validate_production_auth() -> None:
+    """Refuse ENV=prod unless OIDC/MFA and a valid audit signing key are configured."""
+    if not _is_prod():
+        return
+
+    issuer = _setting("OIDC_ISSUER", OIDC_ISSUER)
+    audience = _setting("OIDC_AUDIENCE", OIDC_AUDIENCE)
+    jwks_url = _setting("OIDC_JWKS_URL", OIDC_JWKS_URL)
+    missing = [
+        name
+        for name, value in (
+            ("OIDC_ISSUER", issuer),
+            ("OIDC_AUDIENCE", audience),
+            ("OIDC_JWKS_URL", jwks_url),
+        )
+        if not value
+    ]
+    if missing:
+        raise RuntimeError(
+            f"ENV=prod requires OIDC configuration; missing: {', '.join(missing)}"
+        )
+
+    raw_roles = os.getenv("MFA_REQUIRED_ROLES")
+    if raw_roles is None:
+        mfa_roles = MFA_REQUIRED_ROLES
+    else:
+        mfa_roles = {
+            role.strip() for role in raw_roles.split(",") if role.strip()
+        }
+    if "approver" not in mfa_roles:
+        raise RuntimeError(
+            "ENV=prod requires MFA_REQUIRED_ROLES to include 'approver'"
+        )
+
+    signing_key = os.getenv("AUDIT_SIGNING_KEY", "").strip()
+    if not signing_key:
+        audit_mod = sys.modules.get("app.audit_export")
+        signing_key = str(
+            getattr(audit_mod, "AUDIT_SIGNING_KEY", "") if audit_mod else ""
+        ).strip()
+    if len(signing_key) < 32:
+        raise RuntimeError(
+            "ENV=prod requires a valid AUDIT_SIGNING_KEY (at least 32 characters)"
+        )
 
 
 @dataclass
@@ -46,11 +104,12 @@ class OIDCValidator:
         if self._jwks_cache and time.time() - self._jwks_fetched_at < 3600:
             return self._jwks_cache
 
-        if not OIDC_JWKS_URL:
+        jwks_url = _setting("OIDC_JWKS_URL", OIDC_JWKS_URL)
+        if not jwks_url:
             return {}
 
         async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(OIDC_JWKS_URL)
+            resp = await client.get(jwks_url)
             resp.raise_for_status()
             self._jwks_cache = resp.json()
             self._jwks_fetched_at = time.time()
@@ -58,7 +117,9 @@ class OIDCValidator:
 
     async def validate_token(self, token: str) -> Optional[OIDCClaims]:
         """Validate an OIDC token and return claims."""
-        if not OIDC_ISSUER or not OIDC_AUDIENCE:
+        issuer = _setting("OIDC_ISSUER", OIDC_ISSUER)
+        audience = _setting("OIDC_AUDIENCE", OIDC_AUDIENCE)
+        if not issuer or not audience:
             return None
 
         try:
@@ -78,16 +139,22 @@ class OIDCValidator:
                 token,
                 key,
                 algorithms=["RS256"],
-                audience=OIDC_AUDIENCE,
-                issuer=OIDC_ISSUER,
+                audience=audience,
+                issuer=issuer,
             )
 
+            raw_roles = claims.get("roles", claims.get("groups", []))
+            roles = list(raw_roles) if isinstance(raw_roles, (list, tuple)) else []
+            amr = claims.get("amr") or []
+            mfa_verified = claims.get("mfa_verified") is True or (
+                isinstance(amr, (list, tuple)) and "mfa" in amr
+            )
             return OIDCClaims(
                 sub=claims.get("sub", ""),
                 email=claims.get("email"),
                 name=claims.get("name"),
-                roles=claims.get("roles", claims.get("groups", [])),
-                mfa_verified=claims.get("mfa_verified", False) or claims.get("amr", []) == ["mfa"],
+                roles=roles,
+                mfa_verified=mfa_verified,
             )
         except JWTError:
             return None
@@ -104,7 +171,7 @@ async def resolve_oidc_claims(token: str) -> Optional[OIDCClaims]:
     Resolve OIDC claims from a bearer token.
     Returns None if OIDC not configured or token invalid.
     """
-    if ENV == "dev" and not OIDC_ISSUER:
+    if not _is_prod() and not _setting("OIDC_ISSUER", OIDC_ISSUER):
         return None
     return await _oidc_validator.validate_token(token)
 
@@ -112,11 +179,11 @@ async def resolve_oidc_claims(token: str) -> Optional[OIDCClaims]:
 def require_mfa(principal: Principal = Depends(get_current_principal)) -> Principal:
     """
     Dependency that enforces MFA for required roles.
-    In dev mode, this is a no-op.
+    In dev/test mode, this is a no-op.
     In production, requires principal.mfa_verified to be True
     (set from OIDC claims when hybrid auth is used).
     """
-    if ENV == "dev":
+    if not _is_prod():
         return principal
 
     if principal.role in MFA_REQUIRED_ROLES and not principal.mfa_verified:
@@ -143,34 +210,63 @@ def e_signature_verifier(payload: dict) -> bool:
 
 async def get_current_principal_hybrid(
     x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
 ) -> Principal:
     """
-    Hybrid authentication: tries OIDC first (if configured), falls back to API keys.
+    Hybrid authentication: verifies OIDC tokens, otherwise uses static API keys.
+    Static approver API keys are accepted only in dev/test mode.
     """
-    # Try OIDC token (Authorization: Bearer <token>)
-    # Note: In production, you'd use a proper OAuth2 scheme
-    if x_api_key and x_api_key.startswith("oidc:"):
-        token = x_api_key[5:]
-        claims = await resolve_oidc_claims(token)
-        if claims:
-            role = "approver" if "approver" in (claims.roles or []) else "submitter"
-            return Principal(
-                role,
-                claims.sub,
-                mfa_verified=bool(claims.mfa_verified),
-            )
+    api_key = x_api_key if isinstance(x_api_key, str) else None
+    auth_header = authorization if isinstance(authorization, str) else None
 
-    # Fall back to API key authentication
-    return get_current_principal(x_api_key)
+    token = None
+    if api_key and api_key.startswith("oidc:"):
+        token = api_key[5:]
+    elif auth_header and auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+
+    if token:
+        claims = await resolve_oidc_claims(token)
+        if claims is None or not claims.sub:
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or missing OIDC token",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        role = "approver" if "approver" in (claims.roles or []) else "submitter"
+        return Principal(
+            role,
+            claims.sub,
+            mfa_verified=bool(claims.mfa_verified),
+        )
+
+    return get_current_principal(api_key)
+
+
+def get_current_role(
+    principal: Principal = Depends(get_current_principal_hybrid),
+) -> str:
+    return principal.role
+
+
+def require_approver(
+    principal: Principal = Depends(get_current_principal_hybrid),
+) -> str:
+    """
+    Unified approver dependency for dev and prod: requires the approver role
+    and, in production, verified MFA claims.
+    """
+    if principal.role != "approver":
+        raise HTTPException(status_code=403, detail="Approver role required")
+    require_mfa(principal)
+    return principal.actor_id
 
 
 def require_approver_hybrid(principal: Principal = Depends(get_current_principal_hybrid)) -> str:
     """
     Require approver role, supporting both API keys and OIDC.
     """
-    if principal.role != "approver":
-        raise HTTPException(status_code=403, detail="Approver role required")
-    return principal.identity
+    return require_approver(principal)
 
 
 # Dev-only helper: create a mock OIDC token for testing
