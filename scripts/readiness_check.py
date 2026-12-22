@@ -44,6 +44,9 @@ def _iso_utc(now):
 
 
 def _git_sha():
+    override = os.getenv("GIT_SHA", "").strip()
+    if override:
+        return override
     try:
         proc = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],

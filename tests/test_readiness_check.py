@@ -40,6 +40,12 @@ def pass_scale(docs=10):
     }
 
 
+def test_git_sha_uses_environment_override(monkeypatch):
+    monkeypatch.setenv("GIT_SHA", "abc1234")
+
+    assert readiness._git_sha() == "abc1234"
+
+
 def test_build_report_schema_and_pass_when_all_sections_pass(monkeypatch):
     monkeypatch.setattr(readiness, "run_prod_profile_smoke", pass_prod)
     monkeypatch.setattr(readiness, "run_scale_section", lambda docs: pass_scale(docs))

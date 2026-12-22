@@ -35,6 +35,19 @@ def test_load_latest_readiness_report_picks_newest_timestamped(tmp_path, monkeyp
     }
 
 
+def test_load_latest_readiness_report_prefers_newer_timestamp_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "PROJECT_ROOT", tmp_path)
+    evals = tmp_path / "evals"
+    older = evals / "readiness_report_20261220T100000Z.json"
+    newer = evals / "readiness_report_20261221T100000Z.json"
+    _write(older, {"overall_status": "PASS", "source": "older"})
+    _write(newer, {"overall_status": "PASS", "source": "newer"})
+    os.utime(older, (2000, 2000))
+    os.utime(newer, (1000, 1000))
+
+    assert main._load_latest_readiness_report()["source"] == "newer"
+
+
 def test_load_latest_readiness_report_falls_back_to_unversioned_file(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "PROJECT_ROOT", tmp_path)
     _write(tmp_path / "evals" / "readiness_report.json", {"overall_status": "PASS"})

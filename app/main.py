@@ -117,7 +117,7 @@ def _load_latest_readiness_report():
     evals_dir = PROJECT_ROOT / "evals"
     reports = sorted(
         evals_dir.glob("readiness_report_*.json"),
-        key=lambda p: p.stat().st_mtime,
+        key=lambda p: p.name,
         reverse=True,
     )
     if not reports:
