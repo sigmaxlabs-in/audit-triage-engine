@@ -173,8 +173,8 @@ def test_readiness_tab_contains_required_cards_command_and_empty_state():
         "unrelated_zero_result",
         "thresholds",
         "details",
-        "python scripts/readiness_check.py --docs 1000",
-        "No readiness report yet. Run: python scripts/readiness_check.py",
+        "docker compose exec -T -e GIT_SHA=$(git rev-parse --short HEAD) api python scripts/readiness_check.py --docs 1000",
+        "No readiness report yet. Run: docker compose exec -T api python scripts/readiness_check.py",
     ):
         assert needle in html, f"readiness UI missing: {needle}"
 
@@ -210,4 +210,4 @@ def test_readiness_render_escapes_and_has_no_external_assets():
     ):
         assert escaped in render_body, f"readiness render missing escaping: {escaped}"
     assert "readiness_report" in render_body
-    assert "No readiness report yet. Run: python scripts/readiness_check.py" in render_body
+    assert "No readiness report yet. Run: docker compose exec -T api python scripts/readiness_check.py" in render_body

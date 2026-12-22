@@ -404,7 +404,7 @@ details.raw pre {
       <h2>Readiness</h2>
       <p>Read-only snapshot of the latest readiness report. The CLI runs the benchmark; the console only displays it.</p>
     </div>
-    <p class="report-line">Refresh from the CLI: <code>python scripts/readiness_check.py --docs 1000</code></p>
+    <p class="report-line">Refresh from the CLI (repo root): <code>docker compose exec -T -e GIT_SHA=$(git rev-parse --short HEAD) api python scripts/readiness_check.py --docs 1000</code></p>
     <div id="readiness-content"></div>
   </section>
 
@@ -970,7 +970,7 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
     if (!host) return;
     const report = BOOT.readiness_report;
     if (!report || typeof report !== "object" || Array.isArray(report)) {
-      host.innerHTML = '<div class="empty"><strong>No readiness report yet. Run: python scripts/readiness_check.py</strong>' +
+      host.innerHTML = '<div class="empty"><strong>No readiness report yet. Run: docker compose exec -T api python scripts/readiness_check.py</strong>' +
         '<p class="muted small">The console only displays reports generated from the CLI; it never runs the benchmark.</p></div>';
       return;
     }
