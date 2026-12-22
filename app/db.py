@@ -189,13 +189,23 @@ def init_db():
                     section TEXT NOT NULL,
                     content TEXT NOT NULL,
                     embedding VECTOR(384),
-                    tsv TSVECTOR
+                    tsv TSVECTOR,
+                    region TEXT NOT NULL DEFAULT 'global',
+                    language TEXT NOT NULL DEFAULT 'en',
+                    version TEXT NOT NULL DEFAULT 'v1',
+                    effective_from DATE NOT NULL DEFAULT '1970-01-01'
                 )
                 """
             )
+            cur.execute("ALTER TABLE sop_chunks ADD COLUMN IF NOT EXISTS region TEXT NOT NULL DEFAULT 'global'")
+            cur.execute("ALTER TABLE sop_chunks ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT 'en'")
+            cur.execute("ALTER TABLE sop_chunks ADD COLUMN IF NOT EXISTS version TEXT NOT NULL DEFAULT 'v1'")
+            cur.execute("ALTER TABLE sop_chunks ADD COLUMN IF NOT EXISTS effective_from DATE NOT NULL DEFAULT '1970-01-01'")
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_sop_tsv ON sop_chunks USING GIN(tsv)"
             )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_sop_embedding_hnsw ON sop_chunks USING hnsw (embedding vector_cosine_ops)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_sop_metadata ON sop_chunks (region, language, version, effective_from)")
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS sop_versions (
