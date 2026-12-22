@@ -19,11 +19,36 @@ _NAME_STOPLIST = frozenset({
     "Meeting", "Corporate", "Routine", "Quarterly", "Standard", "Minor",
     "Major", "Last", "Next", "No", "Our", "We", "It", "Is", "Are",
 })
+# Two-word domain phrases that look like Title-Cased names but must survive
+# masking so operational meaning is preserved for triage.
+_DOMAIN_PHRASES = frozenset({
+    "change control", "change management", "change classification",
+    "maintenance schedule", "maintenance window", "preventive maintenance",
+    "deviation report", "deviation management",
+    "quality approver", "quality director", "quality agreement",
+    "quality assurance", "quality control", "quality unit",
+    "quality assessment", "quality judgment",
+    "corrective action", "preventive action",
+    "root cause", "risk assessment", "impact assessment", "capa plan",
+    "standard operating procedure", "data integrity", "audit trail",
+    "electronic record", "electronic signature", "vendor qualification",
+    "vendor tiering", "vendor security", "security lead",
+    "security requirements", "ongoing monitoring", "aseptic processing",
+    "media fill", "cleaning validation", "acceptance criteria",
+    "equipment qualification", "drift limits", "requalification triggers",
+    "calibration schedule", "temperature excursion",
+    "excursion classification", "excursion report", "cold-chain temperature",
+    "cold chain", "temperature mapping", "shipment schedule",
+    "batch record", "batch record review", "investigation report",
+    "incident report", "training record", "training matrix",
+    "supplier qualification", "document control", "record retention",
+    "sampling plan", "validation requirements", "effectiveness verification",
+})
 # Prose person name: two Title-Cased words whose first word is not a
 # sentence-starter / common non-name token (keeps precision high).
 _PROSE_NAME_PATTERN = re.compile(
     rf"(?<!\S)(?!(?:{_HONORIFIC})\.?\s)"
-    rf"(?P<first>{_CAPITALIZED_WORD})\s+(?P<second>{_CAPITALIZED_WORD})\b"
+    rf"(?P<first>{_CAPITALIZED_WORD})[ \t]+(?P<second>{_CAPITALIZED_WORD})\b"
 )
 _LABELLED_NAME_PATTERN = re.compile(
     r"(?P<prefix>(?i:\b(?:employee\s+name|reporter|requested\s+by|contact|patient)\s*:\s*))"
@@ -32,7 +57,7 @@ _LABELLED_NAME_PATTERN = re.compile(
 )
 _HONORIFIC_NAME_PATTERN = re.compile(
     r"\b(?P<honorific>(?:Mrs|Mr|Ms|Dr)\.?)(?P<separator>\s+)"
-    rf"(?P<surname>{_CAPITALIZED_WORD})\b"
+    rf"(?P<surname>{_CAPITALIZED_WORD}(?:\s+{_CAPITALIZED_WORD})?)\b"
 )
 # Non-Latin person-name scripts (CJK / Hangul runs of 2+ chars).
 _NON_LATIN_NAME_PATTERN = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]{2,}")
@@ -120,10 +145,14 @@ def _mask_text(text: str, counts: dict[str, int]) -> str:
     )
     _add(counts, "names", labeled_name_count)
 
-    # Prose person name (two Title-Cased words, first not a stopword).
+    # Prose person name (two Title-Cased words, first not a stopword and the
+    # phrase not in the domain allowlist).
     def _mask_prose_name(match: re.Match[str]) -> str:
         first = match.group("first")
         if first in _NAME_STOPLIST:
+            return match.group(0)
+        phrase = " ".join(match.group(0).lower().split())
+        if phrase in _DOMAIN_PHRASES:
             return match.group(0)
         _add(counts, "names", 1)
         return "[REDACTED_NAME]"

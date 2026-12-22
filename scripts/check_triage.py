@@ -1453,7 +1453,11 @@ def check_worker_acknowledges_after_processing():
 
 def check_run_triage_masks_outbound_payload():
     ticket = {
-        "description": "Cold storage reached 9C for 40 minutes with product inside; Batch 4471, SOP-202 applies; badge EMP-4471.",
+        "description": (
+            "Cold storage reached 9C for 40 minutes with product inside; "
+            "Batch 4471, SOP-202 applies; badge EMP-4471; "
+            "Change Control request drafted."
+        ),
         "service_name": "cold-storage",
     }
     context = {
@@ -1493,6 +1497,7 @@ def check_run_triage_masks_outbound_payload():
         assert raw not in serialized
     assert "SOP-202" in serialized
     assert "Batch 4471" in serialized
+    assert "Change Control request" in serialized
     logs = out.getvalue() + err.getvalue()
     for raw in (
         "ops@acme.com",
@@ -1500,7 +1505,7 @@ def check_run_triage_masks_outbound_payload():
         "EMP-4471",
     ):
         assert raw not in logs
-    return "raw email, employee id, and name absent from messages and logs; operational text survives; counts merged"
+    return "raw email, employee id, and name absent from messages and logs; operational domain text survives; counts merged"
 
 
 def check_success():
@@ -2501,6 +2506,7 @@ def check_pii_masking_edge_cases():
     assert counts["names"] == 1 and "Sarah Johnson" not in out
     out, counts = mask_text("Reviewed by: Dr. Sarah Johnson")
     assert counts["names"] == 1 and "Dr. Sarah Johnson" not in out
+    assert "Johnson" not in out
 
     # Newly covered edge cases (THREAT_MODEL.md 4.16)
     out, counts = mask_text("Sarah Johnson reviewed the batch record")
@@ -2518,11 +2524,26 @@ def check_pii_masking_edge_cases():
     out, counts = mask_text("田中太郎 reviewed the batch")
     assert counts.get("names", 0) >= 1, "non-Latin name not masked"
 
-    # Precision guard: process phrases must not be redacted as names so risk
-    # keywords (e.g. "critical") survive for routing/mock decisions.
+    # Precision guard: process/domain phrases must not be redacted as names so
+    # operational meaning survives.
     out, counts = mask_text("Critical Tier 1 vendor has not been audited.")
     assert counts.get("names", 0) == 0, f"process phrase wrongly redacted: {out!r} {counts}"
     assert "Critical Tier" in out
+    for phrase in (
+        "Change Control request",
+        "Maintenance Schedule update",
+        "Deviation Report",
+        "Quality Approver notified",
+    ):
+        out, counts = mask_text(phrase)
+        assert counts.get("names", 0) == 0, f"domain phrase wrongly redacted: {out!r} {counts}"
+        assert phrase in out, f"domain phrase lost: {out!r}"
+    out, counts = mask_text(
+        "Sarah Johnson filed a Change Control request; Quality Approver notified."
+    )
+    assert "Sarah Johnson" not in out, out
+    assert "Change Control request" in out and "Quality Approver" in out, out
+    assert counts.get("names", 0) == 1, counts
 
     # Counts aggregate across the payload
     _, counts = mask_payload(
@@ -2537,7 +2558,7 @@ def check_pii_masking_edge_cases():
     assert counts.get("phones", 0) == 0, counts
     assert counts.get("ssns", 0) == 0, counts
     assert counts.get("credit_cards", 0) == 0, counts
-    return "PII masking covers phones, SSNs, credit cards, alt IDs, prose and non-Latin names"
+    return "PII masking covers emails, alt IDs, phones, SSNs, Luhn cards, honorific/labelled/prose/non-Latin names; domain phrases survive"
 
 
 def check_injection_hardening_ci():
@@ -3496,11 +3517,14 @@ def check_console_lists_all_api_endpoints():
     for path in sorted(expected):
         assert path in html, f"console missing endpoint {path}"
     assert '"/v1/tickets?status=PENDING_APPROVAL&limit=50"' in html, "console missing list endpoint example"
+    endpoints_block = html.split("const ENDPOINTS = [", 1)[1].split("];", 1)[0]
+    endpoint_count = len(re.findall(r'^\s*id: "', endpoints_block, re.MULTILINE))
+    assert endpoint_count == 10, f"console API tester endpoint count {endpoint_count} != 10"
     assert 'role="tab"' in html and "API tester" in html and "Inspector" in html and "Cases" in html
     assert "sessionStorage" in html and "localStorage" not in html
     assert "<script src" not in html and "https://" not in html and "@import" not in html
     assert 'X-API-Key' in html
-    return "all 7 endpoints and 3 tabs present; session-only keys; no external assets"
+    return "all 10 HTTP endpoints across 9 paths and 3 tabs present; session-only keys; no external assets"
 
 
 def check_console_report_parser_and_controls():
@@ -3542,7 +3566,7 @@ def check_console_report_parser_and_controls():
         'data-action="open-queue-ticket"',
         "Evidence used",
         'data-action="download-audit"',
-        "All seven HTTP endpoints",
+        "HTTP endpoints",
     ):
         assert needle in html, f"console UI control missing: {needle}"
 
@@ -3809,7 +3833,7 @@ def main():
     run_group(17, "Demo console (offline)", [
         ("GET /console registered outside schema, no auth dependency", check_console_route_registered),
         ("handler injects data and never embeds keys", check_console_handler_injects_data),
-        ("all 7 API endpoints listed, tabs, no external assets", check_console_lists_all_api_endpoints),
+        ("all 10 HTTP endpoints listed, tabs, no external assets", check_console_lists_all_api_endpoints),
         ("latest report parsed and UI controls present", check_console_report_parser_and_controls),
     ])
 

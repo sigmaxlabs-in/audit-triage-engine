@@ -1,6 +1,6 @@
 # Threat Model — Audit-Ready Agentic Intake & Triage Engine
 
-**Status:** local prototype threat model, updated 2026-12-20 (Day 6 mock-mode CI and claim check; Day 7 SOP re-ingest CI workflow). This is an engineering working document, not a certification, penetration test, or compliance attestation. No customer pilot or third-party security assessment has run.
+**Status:** local prototype threat model, updated 2026-12-22 (PII precision allowlist, docs/CI reconciliation; prior Day 6 mock-mode CI and Day 7 SOP re-ingest CI workflow). This is an engineering working document, not a certification, penetration test, or compliance attestation. No customer pilot or third-party security assessment has run.
 
 ## 1. System scope and assumptions
 
@@ -51,13 +51,13 @@ Key assumptions and deployment boundaries:
 | T5 | Concurrent approvers overwrite or duplicate a decision | FSM/status guards return 409 on non-pending tickets; audit trigger is append-only. Redis claim/release endpoints carry TTL/SLA metadata, prevent concurrent claims with 409 and release only by the claimant; both list and `GET /v1/tickets/{id}` expose current claim info (offline Group 21, mock-mode Playwright with two approvers). | Claim is advisory UI coordination, not a two-person approval policy; another approver with a valid token can still approve/reject a pending ticket, and concurrent approve/reject races resolve with 409. No assignment or notifications; reviewer sees updates only on refresh. |
 | T6 | Audit tampering or deletion | Postgres trigger rejects UPDATE/DELETE on `audit_events`; monotonic `seq`; audit includes evidence snapshot and attestation; `/v1/tickets/{id}/audit-export` signs bundles with HMAC-SHA256 (key required when `ENV=prod`), chains exports into an append-only WORM JSONL log (`verify_worm_log` detects edits/deletions), and can upload to an S3-compatible or GCS sink. | Application superuser/DBA can disable triggers or alter roles; local WORM is an append-only file, not object-locked storage; chain head is not externally anchored; no retention/deletion policy. |
 | T7 | Secret leakage via console, repo, or logs | Keys stay in `sessionStorage`; served HTML never embeds env keys (offline check); `.env` is gitignored; no real keys in `.env.example` or tracked `.env.ci` (dummy CI values only); logs avoid secrets. | Local browser/session compromise or misconfigured hosting can expose tokens; no secret manager, rotation, or revocation workflow. |
-| T8 | PII sent to LLM provider | `app/pii.py` masks copies before outbound payload; counts persisted in `pii_masked`; evidence snapshot stores bounded metadata/snippets, not raw prompts or other tickets' descriptions. | Precision-first masking misses unlabeled prose names, alternate ID formats, non-Latin scripts, and unknown keys. Raw ticket text remains in local DB for approvers/audit. Paid fallback, if enabled, is an additional external processor. |
+| T8 | PII sent to LLM provider | `app/pii.py` masks email addresses, `EMP-`/`EMPLOYEE-` IDs, US/international phones, SSNs, Luhn-valid cards, honorific/labelled/prose person names (with stoplist + domain-phrase allowlist), non-Latin CJK/Hangul names, and exact person-key fields on copies before the outbound payload; counts persisted in `pii_masked`; evidence snapshot stores bounded metadata/snippets, not raw prompts or other tickets' descriptions. | Pattern-based masking misses names under unknown keys, arbitrary ID formats, other scripts, and prose names outside the pattern; the domain allowlist trades recall for domain-term precision. Raw ticket text remains in Postgres at rest (and audit evidence) for approvers/audit; masking applies only at the provider boundary, with no retention/deletion policy. Paid fallback, if enabled, is an additional external processor. |
 | T9 | Unbounded/failed LLM or provider outage leaves tickets stuck or misrouted | 5 s primary timeout, bounded retries/backoff, 20 s free OpenRouter fallback, opt-in paid fallback, `llm_rate_limited` deferral (3 cap, `Retry-After`), quota/auth/timeout reasons, failure-to-human routing, `triage_abandoned_total`. | Free tiers rate-limit and vary in quality; a fully failed ticket routes to `PENDING_APPROVAL`; worst-case provider chain can exceed latency targets. |
-| T10 | Worker crash/backlog goes unnoticed | Redis heartbeat (`worker:heartbeat`, TTL 180 s) + `worker_heartbeat_timestamp_seconds`, queue/processing gauges; `/health` reports worker freshness; local Prometheus rules for missing/stale heartbeat, backlog, abandonment. | No Alertmanager/paging/on-call; heartbeat can go stale during a long fallback chain; recovery pauses while worker is down. |
+| T10 | Worker crash/backlog goes unnoticed | Redis heartbeat (`worker:heartbeat`, TTL 180 s) + `worker_heartbeat_timestamp_seconds`, queue/processing gauges; `/health` reports worker freshness; local Prometheus rules for missing/stale heartbeat, backlog, abandonment; compose includes Alertmanager wired to Prometheus. | Alertmanager receivers use placeholder `changeme` webhooks to `host.docker.internal:9093`, so no real paging/on-call destination is configured; heartbeat can go stale during a long fallback chain; recovery pauses while worker is down. |
 | T11 | Duplicate delivery or crash mid-processing causes repeated work/lost ticket | `BLMOVE` to processing list; `LREM` only after processing; stale non-terminal sweep requeues after 5 min; terminal-state checks make completed redelivery a no-op; rate-limit sorted set. | At-least-once delivery, not exactly-once; redelivery can repeat provider calls. |
 | T12 | MCP tool or DB overreach | MCP uses `MCP_DATABASE_URL` as `mcp_ro` with SELECT only on `sop_chunks`/`tickets`, read-only default, no `audit_events`; tool errors captured in `tool_errors`; MCP timeout. | Application superuser can alter roles; tool failures reduce context and can force human review; no per-tool rate limit. |
 | T13 | Unauthenticated console/public hosting exposes fixtures or enables UI abuse | Console is documented local-only; no real keys in HTML; all API calls still auth-protected. | No front-door auth/rate limiting; do not expose without an access gate. |
-| T14 | Evaluation overclaims safety from one synthetic run | Offline checks assert schema/gate behavior; eval runner supports `--trials`, Wilson 95% CIs, false auto-approval count/rate, per-case stability; earlier failed/variant reports retained; README/PILOT label synthetic/single-run limits. CI mock-mode eval/Playwright are deterministic wiring gates, not model-quality evidence. | 20 synthetic cases, no real pilot or held-out production data; LLM/provider variance remains; mock decisions prove integration only; not a guarantee. |
+| T14 | Evaluation overclaims safety from one synthetic run | Offline checks assert schema/gate behavior; eval runner supports `--trials`, Wilson 95% CIs, false auto-approval count/rate, per-case stability; earlier failed/variant reports retained; README/PILOT label synthetic/single-run limits. CI `mock-eval`, `golden-eval-gate`, and `playwright-e2e` are deterministic mock-mode wiring gates, not real-provider model-quality evidence. | 20 synthetic cases, no real pilot or held-out production data; LLM/provider variance remains; mock decisions prove integration only; not a guarantee. |
 | T16 | Test-only mock LLM mode hides provider calls or ships to production | `LLM_MOCK_MODE` returns deterministic schema-valid decisions from the masked request/context and first retrieved SOP without any provider HTTP call; it raises `LLMConfigurationError` when `ENV=prod` or `production`; offline Group 32 checks deterministic decisions, injection still routing to `PENDING_APPROVAL`, prod refusal, and `.env.ci`/CI workflow wiring; CI uses dummy credentials only. | If a deployment mislabels production as `ENV=dev` and explicitly enables `LLM_MOCK_MODE`, triage would return deterministic placeholder decisions; operator must enforce `ENV=prod` and flag hygiene. |
 
 ## 5. Security-relevant implementation notes
@@ -79,10 +79,10 @@ Key assumptions and deployment boundaries:
 | Aspect | Detail |
 |---|---|
 | **Trigger condition** | Groq primary fails (429/quota/timeout/5xx/auth) → free OpenRouter fails (same) → paid fallback attempted **only if** all three `PAID_LLM_*` env vars are set |
-| **Data leaving perimeter** | Masked ticket description, masked SOP snippets (top 3), duplicate count, SLA count, `pii_masked` counts, `sop_version`, `in_scope` flag. **Never** raw prompts, other tickets' descriptions, unmasked PII, or internal context. |
+| **Data leaving perimeter** | Masked ticket description, masked SOP snippets (top 3), masked duplicate-ticket context (sample rows including masked descriptions), SLA count, `pii_masked` counts, `sop_version`, `in_scope` flag. **Never** raw prompts, unmasked PII, or internal context. Raw ticket text stays in local Postgres at rest for approvers/audit; masking applies only to the outbound payload. |
 | **Transport** | HTTPS/TLS to configured `PAID_LLM_API_URL` (OpenAI-compatible chat completions). Timeout: `PAID_LLM_TIMEOUT_SECONDS` (default 20 s). |
 | **Provider boundary** | External OpenAI-compatible API. Data retention, logging, and sub-processor terms per provider's DPA. Not certified by this repo. |
-| **Masking assurance** | Same `app/pii.py` masker as primary/fallback. Coverage: email-like, `EMP-\\d{4,6}`, person names on explicit keys/honorifics/labels. **Edge cases**: prose names (Dr. Sarah Johnson), alt IDs (EMPLOYEE-123), non-Latin scripts, unknown key formats → **not masked**, sent as-is. |
+| **Masking assurance** | Same `app/pii.py` masker as primary/fallback. Coverage: emails, `EMP-\d{4,6}` / `EMPLOYEE-\d+`, US/international phones, SSNs, Luhn-valid cards, honorific/labelled/prose person names (with stoplist + domain-phrase allowlist), CJK/Hangul name runs, and person-key fields. **Edge cases**: names under unknown keys, arbitrary ID formats, other scripts, and prose names that do not match the two-Title-Cased-word rule are **not masked**, sent as-is. Domain phrases such as Change Control, Maintenance Schedule, Deviation Report, and Quality Approver are deliberately preserved. |
 | **Operator enable checklist** | 1. Review provider DPA & data processing agreement. 2. Confirm masking test harness passes on held-out edge cases (see `evals/heldout_cases.json` edge cases). 3. Log data flow in audit trail (provider name, timestamp, ticket ID). 4. Set `PAID_LLM_TIMEOUT_SECONDS` ≤ 30 s. 5. Monitor `llm_provider_failovers_total` for paid fallback invocations. |
 | **Residual risk** | Masking is precision-first, not exhaustive. Paid provider may have different retention than free tiers. No contractual guarantee of data deletion. Operator must assess provider risk before enabling. |
 
@@ -108,23 +108,25 @@ flowchart LR
 
 | Edge case | Input example | Masked? | Notes |
 |---|---|---|---|
-| Email | `user@example.com` | ✅ | Standard regex |
-| Employee ID (standard) | `EMP-12345` | ✅ | `EMP-\\d{4,6}` |
-| Employee ID (alt format) | `EMPLOYEE-12345` | ❌ | Not in pattern list |
-| Person name (honorific) | `Dr. Sarah Johnson` | ✅ | `Dr.` trigger |
-| Person name (prose) | `Sarah Johnson reviewed the batch` | ❌ | No explicit signal |
-| Person name (label) | `Reviewed by: Sarah Johnson` | ✅ | `Reviewed by:` key |
-| Non-Latin name | `田中太郎` | ❌ | Latin-only patterns |
-| Phone number | `+1-555-123-4567` | ❌ | Not in scope |
-| SSN | `123-45-6789` | ❌ | Not in scope |
-| Credit card | `4111 1111 1111 1111` | ❌ | Not in scope |
+| Email | `user@example.com` | ✅ | `EMAIL_PATTERN` |
+| Employee ID (standard) | `EMP-12345` | ✅ | `EMP-?\d{4,6}` |
+| Employee ID (alt format) | `EMPLOYEE-12345` | ✅ | `EMPLOYEE-\d+` |
+| Person name (honorific) | `Dr. Sarah Johnson` | ✅ | honorific + one or two following name words → `Dr. [REDACTED_NAME]` |
+| Person name (prose) | `Sarah Johnson reviewed the batch` | ✅ | two Title-Cased words; first not in stoplist and phrase not in domain allowlist |
+| Person name (label) | `employee name: Jane Doe` / `reporter: ...` | ✅ | labelled prefixes (`employee name`, `reporter`, `requested by`, `contact`, `patient`) and exact `NAME_KEYS` fields; `Reviewed by: Sarah Johnson` is caught by the prose rule |
+| Non-Latin name | `田中太郎` | ✅ | CJK/Hangul runs of 2+ characters |
+| Phone number | `+1-555-123-4567`, `(555) 123-4567` | ✅ | US and international phone patterns |
+| SSN | `123-45-6789` | ✅ | 3-2-4 with digit boundaries |
+| Credit card | `4111 1111 1111 1111` | ✅ | 13–19 digit candidate + Luhn checksum; Luhn-invalid numbers are preserved |
+| Domain phrase | `Change Control`, `Maintenance Schedule`, `Deviation Report`, `Quality Approver` | ❌ (preserved) | Stoplist/domain-phrase allowlist keeps operational terms intact for triage |
+| Unknown key / arbitrary ID / other script | free-form name under an unrecognized key | ❌ (not masked) | Documented precision-first regex limit; not NER |
 
-**Future hardening**: Add structured identifier field to ticket schema (never serialized to prompt), so exposure is limited to free text only.
+**Raw-ticket-at-rest decision**: raw ticket text remains in Postgres `tickets` (and in audit/evidence as designed) because approvers need it to act and the audit trail needs it; PII masking is applied only to outbound LLM payload copies. There is no retention/deletion policy or field-level encryption. **Future hardening**: add a structured identifier field to the ticket schema (never serialized to the prompt) so exposure is limited to free text only, and replace regex prose detection with a calibrated NER/allowlist approach.
 
 ## 6. Explicit gaps / not implemented
 
 - OIDC/SSO, MFA, verified subject claims, token rotation/revocation automation, e-signature, two-person approval policy.
-- Queue assignment/fair distribution and reviewer notifications/SLA escalation; Alertmanager/paging/on-call integration.
+- Queue assignment/fair distribution and reviewer notifications/SLA escalation; real Alertmanager paging receiver/on-call routing (compose includes an Alertmanager service with placeholder `changeme` webhooks).
 - Hosted staging, external access gate for `/console`, real ITSM/email/Slack intake, execution adapters after approval.
 - Retention/deletion policy, object-lock enforcement on the external audit sink, external anchoring of the WORM chain head, DBA/superuser separation, formal GxP validation or compliance certification.
 - Larger held-out/real-ticket evaluation, pilot evidence, and third-party penetration test/SAST/DAST procurement package.
