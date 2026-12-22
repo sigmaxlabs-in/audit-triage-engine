@@ -711,13 +711,19 @@ VALID_TRANSITIONS: dict[str, list[str]] = {
     "CONTEXT_GATHERED": ["TRIAGED", "PENDING_APPROVAL", "FAILED"],
     "TRIAGED": ["AUTO_APPROVED", "PENDING_APPROVAL"],
     "PENDING_APPROVAL": ["EXECUTED", "REJECTED"],
-    "AUTO_APPROVED": ["EXECUTED"],
+    # AUTO_APPROVED is a terminal decision state: auto-approved routine tickets
+    # are recorded and audited but have no execution side effect in this
+    # decision-support engine (execution adapters are out of product scope).
+    # Human approval executes via PENDING_APPROVAL -> EXECUTED only. Capping
+    # AUTO_APPROVED here removes the misleading AUTO_APPROVED -> EXECUTED edge
+    # that no code path ever performs (see README.md "Execution of AUTO_APPROVED tickets").
+    "AUTO_APPROVED": [],
     "EXECUTED": [],
     "REJECTED": [],
     "FAILED": [],
 }
 
-_TERMINAL_STATES = {"EXECUTED", "REJECTED", "FAILED"}
+_TERMINAL_STATES = {"EXECUTED", "REJECTED", "FAILED", "AUTO_APPROVED"}
 
 
 def _validate_transition_graph() -> None:

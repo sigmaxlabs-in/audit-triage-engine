@@ -36,6 +36,9 @@ from app.agent import (
     decide_next_state,
     parse_retry_after,
     run_triage_with_retries,
+    VALID_TRANSITIONS,
+    assert_valid_transition,
+    _validate_transition_graph,
 )
 from scripts.measure_triage import (
     CASES,
@@ -1472,7 +1475,13 @@ def check_run_triage_masks_outbound_payload():
             ticket, context, llm_call=stub
         )
     assert outcome.reason == "ok"
-    assert outcome.masked == {"emails": 1, "employee_ids": 1, "names": 1}
+    m = outcome.masked
+    assert m.get("emails", 0) == 1, m
+    assert m.get("employee_ids", 0) == 1, m
+    assert m.get("names", 0) == 1, m
+    assert m.get("phones", 0) == 0, m
+    assert m.get("ssns", 0) == 0, m
+    assert m.get("credit_cards", 0) == 0, m
     assert ticket == original_ticket
     assert context == original_context
     serialized = json.dumps(received[0])
@@ -2478,19 +2487,57 @@ def check_cloud_audit_sinks():
 
 def check_pii_masking_edge_cases():
     from app.pii import mask_payload
-    # Test prose name
-    text = "Dr. Sarah Johnson reviewed the batch record"
-    _, counts = mask_payload({"description": text})
-    assert counts.get("names", 0) >= 1, f"prose name not masked"
-    # Test alt employee ID format
-    text2 = "User EMPLOYEE-12345 reported issue"
-    _, counts2 = mask_payload({"description": text2})
-    # EMPLOYEE- format not in standard patterns - document this
-    # Test non-Latin
-    text3 = "田中太郎 reviewed the batch"
-    _, counts3 = mask_payload({"description": text3})
-    # Non-Latin not masked - documented gap
-    return "PII masking edge cases tested: prose names masked, alt IDs/non-Latin documented"
+
+    def mask_text(text):
+        payload, counts = mask_payload({"description": text})
+        return payload["description"], counts
+
+    # Existing behavior preserved
+    out, counts = mask_text("user@example.com")
+    assert counts["emails"] == 1 and "[REDACTED_EMAIL]" in out
+    out, counts = mask_text("EMP-12345 logged in")
+    assert counts["employee_ids"] == 1 and "[REDACTED_EMPLOYEE_ID]" in out
+    out, counts = mask_text("employee name: Sarah Johnson")
+    assert counts["names"] == 1 and "Sarah Johnson" not in out
+    out, counts = mask_text("Reviewed by: Dr. Sarah Johnson")
+    assert counts["names"] == 1 and "Dr. Sarah Johnson" not in out
+
+    # Newly covered edge cases (THREAT_MODEL.md 4.16)
+    out, counts = mask_text("Sarah Johnson reviewed the batch record")
+    assert counts.get("names", 0) >= 1, "prose name not masked"
+    assert "[REDACTED_NAME]" in out
+    out, counts = mask_text("User EMPLOYEE-12345 reported issue")
+    assert counts["employee_ids"] >= 1, "alternate employee ID not masked"
+    assert "EMPLOYEE-12345" not in out
+    out, counts = mask_text("Call +1-555-123-4567 or (555) 000-1111")
+    assert counts["phones"] >= 2, f"phones not masked: {counts}"
+    out, counts = mask_text("SSN 123-45-6789 on file")
+    assert counts["ssns"] == 1, f"SSN not masked: {counts}"
+    out, counts = mask_text("Card 4111 1111 1111 1111 charged")
+    assert counts["credit_cards"] == 1, f"credit card not masked: {counts}"
+    out, counts = mask_text("田中太郎 reviewed the batch")
+    assert counts.get("names", 0) >= 1, "non-Latin name not masked"
+
+    # Precision guard: process phrases must not be redacted as names so risk
+    # keywords (e.g. "critical") survive for routing/mock decisions.
+    out, counts = mask_text("Critical Tier 1 vendor has not been audited.")
+    assert counts.get("names", 0) == 0, f"process phrase wrongly redacted: {out!r} {counts}"
+    assert "Critical Tier" in out
+
+    # Counts aggregate across the payload
+    _, counts = mask_payload(
+        {
+            "description": "EMP-12345 and user@example.com",
+            "reporter": "Sarah Johnson",
+        }
+    )
+    assert counts.get("emails", 0) == 1, counts
+    assert counts.get("employee_ids", 0) == 1, counts
+    assert counts.get("names", 0) == 1, counts
+    assert counts.get("phones", 0) == 0, counts
+    assert counts.get("ssns", 0) == 0, counts
+    assert counts.get("credit_cards", 0) == 0, counts
+    return "PII masking covers phones, SSNs, credit cards, alt IDs, prose and non-Latin names"
 
 
 def check_injection_hardening_ci():
@@ -3222,6 +3269,29 @@ def check_approve_requires_attestation():
     return "Approve requires body with reviewed_evidence=true attestation"
 
 
+def check_auto_approved_terminal():
+    assert VALID_TRANSITIONS["AUTO_APPROVED"] == [], VALID_TRANSITIONS["AUTO_APPROVED"]
+    return "AUTO_APPROVED has no exits; capped as a terminal decision state"
+
+
+def check_auto_approved_no_executed_edge():
+    try:
+        assert_valid_transition("AUTO_APPROVED", "EXECUTED")
+    except ValueError:
+        return "AUTO_APPROVED -> EXECUTED is an illegal state jump"
+    raise AssertionError("AUTO_APPROVED -> EXECUTED must not be a valid transition")
+
+
+def check_pending_approval_executed_still_valid():
+    assert_valid_transition("PENDING_APPROVAL", "EXECUTED")
+    return "PENDING_APPROVAL -> EXECUTED (human approval) remains a valid transition"
+
+
+def check_transition_graph_valid_with_auto_approved_terminal():
+    _validate_transition_graph()
+    return "Transition graph valid with AUTO_APPROVED capped as terminal"
+
+
 def check_context_injection_sanitized_not_routed():
     clean_context = {
         "sop_matches": [{"sop_id": "SOP-101", "text": "Keep cold rooms between 2C and 8C."}]
@@ -3725,6 +3795,10 @@ def main():
         ("reject fall-through raises 409", check_reject_fallthrough_raises),
         ("whitespace-only reason rejected", check_whitespace_reason_rejected),
         ("approve requires attestation body", check_approve_requires_attestation),
+        ("AUTO_APPROVED is terminal (no EXECUTED edge)", check_auto_approved_terminal),
+        ("AUTO_APPROVED -> EXECUTED is an illegal state jump", check_auto_approved_no_executed_edge),
+        ("PENDING_APPROVAL -> EXECUTED human path still valid", check_pending_approval_executed_still_valid),
+        ("transition graph valid with AUTO_APPROVED capped", check_transition_graph_valid_with_auto_approved_terminal),
     ])
 
     run_group(16, "Day 22 SOP re-ingest & version stamp (offline)", [
