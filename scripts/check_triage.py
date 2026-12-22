@@ -3523,29 +3523,45 @@ def check_console_lists_all_api_endpoints():
     endpoints_block = html.split("const ENDPOINTS = [", 1)[1].split("];", 1)[0]
     endpoint_count = len(re.findall(r'^\s*id: "', endpoints_block, re.MULTILINE))
     assert endpoint_count == 10, f"console API tester endpoint count {endpoint_count} != 10"
-    assert 'role="tab"' in html and "API tester" in html and "Inspector" in html and "Cases" in html
+    assert 'role="tab"' in html and "API tester" in html and "Inspect &amp; review" in html and "Proof &amp; cases" in html
     tab_ids = re.findall(r'<button role="tab" id="tab-([^"]+)"', html)
-    assert tab_ids == ["readiness", "cases", "api", "inspector"], f"console tabs mismatch: {tab_ids}"
-    readiness_tab = re.search(r'<button role="tab" id="tab-readiness"[^>]*>', html)
-    assert readiness_tab and 'aria-selected="true"' in readiness_tab.group(0), (
-        "Readiness tab must be selected by default"
+    assert tab_ids == ["start", "inspector", "proof", "api"], f"console tabs mismatch: {tab_ids}"
+    start_tab = re.search(r'<button role="tab" id="tab-start"[^>]*>', html)
+    assert start_tab and 'aria-selected="true"' in start_tab.group(0), (
+        "Start here tab must be selected by default"
     )
-    cases_tab = re.search(r'<button role="tab" id="tab-cases"[^>]*>', html)
-    assert cases_tab and 'aria-selected="false"' in cases_tab.group(0), (
-        "Cases tab must not be selected by default"
+    inspector_tab = re.search(r'<button role="tab" id="tab-inspector"[^>]*>', html)
+    assert inspector_tab and 'aria-selected="false"' in inspector_tab.group(0), (
+        "Inspect & review tab must not be selected by default"
     )
-    readiness_panel = re.search(r'<section id="panel-readiness"[^>]*>', html)
-    assert readiness_panel and " hidden" not in readiness_panel.group(0), (
-        "Readiness panel must be visible on load"
+    start_panel = re.search(r'<section id="panel-start"[^>]*>', html)
+    assert start_panel and " hidden" not in start_panel.group(0), (
+        "Start here panel must be visible on load"
     )
-    cases_panel = re.search(r'<section id="panel-cases"[^>]*>', html)
-    assert cases_panel and " hidden" in cases_panel.group(0), (
-        "Cases panel should be hidden on load"
+    inspector_panel = re.search(r'<section id="panel-inspector"[^>]*>', html)
+    assert inspector_panel and " hidden" in inspector_panel.group(0), (
+        "Inspect & review panel should be hidden on load"
     )
+    proof_panel = re.search(r'<section id="panel-proof"[^>]*>', html)
+    assert proof_panel and " hidden" in proof_panel.group(0), (
+        "Proof & cases panel should be hidden on load"
+    )
+    for needle in (
+        "Run a ticket. See the route. Check the proof.",
+        "Add your local API keys",
+        "Run a sample ticket",
+        "See what happened and why it matters",
+        'data-action="run-sample"',
+        'data-action="open-review"',
+        "onboard-keys-btn",
+        "key-status-submitter",
+        "key-status-approver",
+    ):
+        assert needle in html, f"guided start flow missing: {needle}"
     assert "sessionStorage" in html and "localStorage" not in html
     assert "<script src" not in html and "https://" not in html and "@import" not in html
     assert 'X-API-Key' in html
-    return "all 10 HTTP endpoints across 9 paths and 4 tabs (Readiness first/default) present; session-only keys; no external assets"
+    return "all 10 HTTP endpoints across 9 paths and 4 reviewer-first tabs (Start here first/default) present; session-only keys; no external assets"
 
 
 def check_console_readiness_tab_and_injection():
@@ -3573,9 +3589,9 @@ def check_console_readiness_tab_and_injection():
         "details",
     ):
         assert needle in html, f"console readiness UI missing: {needle}"
-    panel = re.search(r'<section id="panel-readiness".*?</section>', html, re.DOTALL)
-    assert panel, "readiness panel missing"
-    assert "<button" not in panel.group(0), "readiness tab must remain read-only (no run button)"
+    panel = re.search(r'<section id="panel-proof".*?</section>', html, re.DOTALL)
+    assert panel, "proof panel missing"
+    assert "<button" not in panel.group(0), "proof/readiness panel must remain read-only (no run button)"
 
     body = console_page().body.decode("utf-8")
     assert '"readiness_report"' in body, "readiness_report key missing from console BOOT"

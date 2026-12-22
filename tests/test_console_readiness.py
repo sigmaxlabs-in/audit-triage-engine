@@ -134,26 +134,49 @@ def _read_html():
     return (ROOT / "app" / "console.html").read_text(encoding="utf-8")
 
 
-def test_readiness_is_first_and_default_tab():
+def test_start_here_is_first_and_default_tab():
     html = _read_html()
     tab_ids = re.findall(r'<button role="tab" id="tab-([^"]+)"', html)
-    assert tab_ids == ["readiness", "cases", "api", "inspector"]
+    assert tab_ids == ["start", "inspector", "proof", "api"]
 
-    readiness_btn = re.search(r'<button role="tab" id="tab-readiness"[^>]*>', html)
-    assert readiness_btn, "Readiness tab button missing"
-    assert 'aria-selected="true"' in readiness_btn.group(0)
-    assert 'tabindex="-1"' not in readiness_btn.group(0)
+    start_btn = re.search(r'<button role="tab" id="tab-start"[^>]*>', html)
+    assert start_btn, "Start here tab button missing"
+    assert 'aria-selected="true"' in start_btn.group(0)
+    assert 'tabindex="-1"' not in start_btn.group(0)
+    assert 'id="tab-start"' in html and ">Start here</button>" in html
 
-    cases_btn = re.search(r'<button role="tab" id="tab-cases"[^>]*>', html)
-    assert cases_btn and 'aria-selected="false"' in cases_btn.group(0)
+    inspector_btn = re.search(r'<button role="tab" id="tab-inspector"[^>]*>', html)
+    assert inspector_btn and 'aria-selected="false"' in inspector_btn.group(0)
 
-    readiness_panel = re.search(r'<section id="panel-readiness"[^>]*>', html)
-    assert readiness_panel and " hidden" not in readiness_panel.group(0)
-    cases_panel = re.search(r'<section id="panel-cases"[^>]*>', html)
-    assert cases_panel and " hidden" in cases_panel.group(0)
+    start_panel = re.search(r'<section id="panel-start"[^>]*>', html)
+    assert start_panel and " hidden" not in start_panel.group(0)
+    inspector_panel = re.search(r'<section id="panel-inspector"[^>]*>', html)
+    assert inspector_panel and " hidden" in inspector_panel.group(0)
+    proof_panel = re.search(r'<section id="panel-proof"[^>]*>', html)
+    assert proof_panel and " hidden" in proof_panel.group(0)
 
 
-def test_readiness_tab_contains_required_cards_command_and_empty_state():
+def test_start_here_explains_the_guided_reviewer_flow():
+    html = _read_html()
+    for needle in (
+        "Run a ticket. See the route. Check the proof.",
+        "Add your local API keys",
+        "Run a sample ticket",
+        "See what happened and why it matters",
+        "data-action=\"run-sample\"",
+        "data-action=\"open-review\"",
+        "Run this sample",
+        "AUTO_APPROVED",
+        "PENDING_APPROVAL",
+        "What it proves:",
+        "onboard-keys-btn",
+        "key-status-submitter",
+        "key-status-approver",
+    ):
+        assert needle in html, f"guided start flow missing: {needle}"
+
+
+def test_proof_tab_contains_required_readiness_cards_command_and_empty_state():
     html = _read_html()
     for needle in (
         "Readiness",
@@ -179,12 +202,12 @@ def test_readiness_tab_contains_required_cards_command_and_empty_state():
         assert needle in html, f"readiness UI missing: {needle}"
 
     panel_match = re.search(
-        r'<section id="panel-readiness".*?</section>',
+        r'<section id="panel-proof".*?</section>',
         html,
         re.DOTALL,
     )
-    assert panel_match, "readiness panel missing"
-    assert "<button" not in panel_match.group(0), "readiness panel must stay read-only (no run button)"
+    assert panel_match, "proof panel missing"
+    assert "<button" not in panel_match.group(0), "readiness proof panel must stay read-only (no run button)"
 
 
 def test_readiness_render_escapes_and_has_no_external_assets():
