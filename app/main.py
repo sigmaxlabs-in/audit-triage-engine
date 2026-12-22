@@ -70,6 +70,7 @@ _REPORT_SUMMARY_MARKERS = (
     "Injection block:",
     "HITL routing accuracy:",
     "Citation recall:",
+    "False auto-approvals:",
     "Latency p50:",
 )
 
@@ -110,6 +111,26 @@ def _load_latest_eval_report():
             summary.append(line[2:])
 
     return {"name": path.name, "cases": cases, "summary": summary}
+
+
+def _load_latest_readiness_report():
+    evals_dir = PROJECT_ROOT / "evals"
+    reports = sorted(
+        evals_dir.glob("readiness_report_*.json"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if not reports:
+        fallback = evals_dir / "readiness_report.json"
+        if not fallback.is_file():
+            return None
+        reports = [fallback]
+
+    try:
+        data = json.loads(reports[0].read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def enqueue_ticket(ticket_id: str):
@@ -207,6 +228,7 @@ def console_page():
     data = {
         "golden_cases": json.loads(cases_path.read_text(encoding="utf-8")),
         "latest_report": _load_latest_eval_report(),
+        "readiness_report": _load_latest_readiness_report(),
     }
     payload = json.dumps(data).replace("</", "<\\/")
     return HTMLResponse(template.replace("__CONSOLE_BOOTSTRAP__", payload))
