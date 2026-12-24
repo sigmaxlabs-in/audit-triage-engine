@@ -3,17 +3,18 @@ global:
 
 route:
   group_by: ['alertname', 'job', 'severity']
-  group_wait: 30s
+  group_wait: 5s
   group_interval: 5m
   repeat_interval: 4h
-  receiver: 'default-noop'
+  receiver: 'alert-sink-webhook'
 
 receivers:
-  # No external paging integration is configured by default. Alerts are
-  # accepted and grouped but not delivered anywhere. For production, add a
-  # real receiver (webhook/pager/email) with credentials supplied through a
-  # secret-mounted config or *_file settings; never commit placeholder secrets.
-  - name: 'default-noop'
+  # Local webhook sink for dev/prod-sim verification. For production paging,
+  # replace this with a real receiver whose credentials are secret-mounted.
+  - name: 'alert-sink-webhook'
+    webhook_configs:
+      - url: 'http://alert-sink:9099/alert'
+        send_resolved: true
 
 inhibit_rules:
   - source_match:

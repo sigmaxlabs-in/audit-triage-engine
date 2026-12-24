@@ -2,7 +2,11 @@
 .env.*
 !.env.example
 !.env.ci
+!.env.prod.example
 __pycache__/
 *.pyc
 .venv/
 .vscode/
+.prod-sim/
+.env.prod.sim
+backups/

@@ -18,8 +18,8 @@ ENV PATH="/opt/venv/bin:$PATH" \
 
 RUN groupadd --system app \
     && useradd --system --gid app --create-home --home-dir /home/app app \
-    && mkdir -p /app /tmp/fastembed_cache /var/lib/audit-worm \
-    && chown -R app:app /app /tmp/fastembed_cache /var/lib/audit-worm
+    && mkdir -p /app /tmp/fastembed_cache /var/lib/audit-worm /var/lib/audit-anchor \
+    && chown -R app:app /app /tmp/fastembed_cache /var/lib/audit-worm /var/lib/audit-anchor
 
 WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv

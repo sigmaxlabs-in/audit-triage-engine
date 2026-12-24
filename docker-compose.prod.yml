@@ -1,0 +1,66 @@
+services:
+  db:
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+
+  redis:
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    command: ["sh", "-c", 'exec redis-server --appendonly yes --requirepass "$${REDIS_PASSWORD}"']
+
+  api:
+    env_file: !override
+      - .env.prod.sim
+    ports: !override
+      - "127.0.0.1:18000:8000"
+    volumes:
+      - fastembed_cache:/tmp/fastembed_cache
+      - audit_data:/var/lib/audit-worm
+      - audit_anchor:/var/lib/audit-anchor
+
+  worker:
+    env_file: !override
+      - .env.prod.sim
+    ports: !override
+      - "127.0.0.1:19100:9100"
+    volumes:
+      - fastembed_cache:/tmp/fastembed_cache
+      - audit_data:/var/lib/audit-worm
+      - audit_anchor:/var/lib/audit-anchor
+
+  prometheus:
+    ports: !override
+      - "127.0.0.1:19090:9090"
+
+  alertmanager:
+    ports: !override
+      - "127.0.0.1:19093:9093"
+
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "127.0.0.1:18080:80"
+      - "127.0.0.1:18443:443"
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  keycloak:
+    environment:
+      KC_HOSTNAME: http://keycloak:8080
+    ports: !override
+      - "127.0.0.1:18081:8080"
+    volumes: !override
+      - ./.prod-sim/keycloak-realm.json:/opt/keycloak/data/import/realm.json:ro
+
+volumes:
+  audit_data:
+  audit_anchor:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,13 @@
+{
+    admin off
+    auto_https disable_redirects
+}
+
+http://localhost:80 {
+    redir https://localhost:18443{uri} permanent
+}
+
+https://localhost:443 {
+    tls internal
+    reverse_proxy api:8000
+}
