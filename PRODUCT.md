@@ -38,7 +38,7 @@ The console must stay calm, narrow, and optional: no information bombing, no int
 
 ## Evidence on Hand
 
-`evals/golden_cases.json` (20 synthetic cases), `evals/run_report_*.md` (measured runs; latest `run_report_10.md` passed all four gates; `run_report_9.md` and other earlier runs retained), `docs/sops/*.md` (20 chunks, 11 SOP files), `docs/PILOT.md` (pilot framing; no pilot results yet), `SPEC-demo-console.md`. No customer logos, testimonials, or production benchmarks exist and none may be invented.
+`evals/golden_cases.json` (20 synthetic cases), `evals/run_report_*.md` (measured runs; latest `run_report_11.md` passed all four gates with 15/16 citation recall; `run_report_10.md`, `run_report_9.md` and other earlier runs retained), `docs/sops/*.md` (20 chunks, 11 SOP files), `docs/PILOT.md` (pilot framing; no pilot results yet), `SPEC-demo-console.md`. No customer logos, testimonials, or production benchmarks exist and none may be invented.
 
 ## Product Principles
 
