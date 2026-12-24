@@ -2121,7 +2121,7 @@ def check_eval_wilson_and_trials():
 
     out = io.StringIO()
     with redirect_stdout(out):
-        print_results(passing, trials=2)
+        print_results(passing, trials=2, exit_on_failure=False)
     report = out.getvalue()
     for needle in (
         "Trials per case: 2",
