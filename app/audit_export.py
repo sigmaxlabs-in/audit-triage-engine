@@ -284,13 +284,35 @@ def _resolve_signing_key(signing_key: Any = None) -> Optional[bytes]:
     return key.encode() if key else None
 
 
-def _signature_message(bundle_hash: str, chain_hash: Optional[str]) -> str:
-    return f"{bundle_hash}:{chain_hash}" if chain_hash else bundle_hash
+def _record_metadata(ticket_id: Any, exported_at: Any, exported_by: Any) -> str:
+    return json.dumps(
+        {
+            "ticket_id": ticket_id,
+            "exported_at": exported_at,
+            "exported_by": exported_by,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
 
 
-def _sign_hash(key: bytes, bundle_hash: str, chain_hash: Optional[str]) -> str:
+def _signature_message(
+    bundle_hash: str, chain_hash: Optional[str], metadata: Optional[str] = None
+) -> str:
+    message = f"{bundle_hash}:{chain_hash}" if chain_hash else bundle_hash
+    return f"{message}:{metadata}" if metadata is not None else message
+
+
+def _sign_hash(
+    key: bytes,
+    bundle_hash: str,
+    chain_hash: Optional[str],
+    metadata: Optional[str] = None,
+) -> str:
     return hmac.new(
-        key, _signature_message(bundle_hash, chain_hash).encode(), hashlib.sha256
+        key,
+        _signature_message(bundle_hash, chain_hash, metadata).encode(),
+        hashlib.sha256,
     ).hexdigest()
 
 
@@ -346,20 +368,9 @@ def _read_last_anchor(anchor_path: Path) -> tuple[Optional[dict[str, Any]], Opti
     return record, None
 
 
-# Keys used by in-process exporters, so same-process log verification still
-# authenticates signatures when no key argument/env is supplied. External
-# verifiers must pass signing_key or configure AUDIT_SIGNING_KEY.
-_WORM_KNOWN_KEYS: set[bytes] = set()
-
-
 def _candidate_signing_keys(signing_key: Any = None) -> list[bytes]:
-    if signing_key:
-        key = _resolve_signing_key(signing_key)
-        return [key] if key is not None else []
-    key = _resolve_signing_key(None)
-    if key is not None:
-        return [key]
-    return list(_WORM_KNOWN_KEYS)
+    key = _resolve_signing_key(signing_key)
+    return [key] if key is not None else []
 
 
 def _unsigned_verify_allowed(explicit: Optional[bool] = None) -> bool:
@@ -380,10 +391,9 @@ def verify_worm_chain(
     Each record's ``chain_hash`` must equal
     ``sha256(prev_chain_hash + bundle_hash)`` (or ``sha256(bundle_hash)`` for
     the first record). Each record's ``signature`` must be a valid HMAC over
-    the bundle and chain hashes; unsigned dev placeholders are rejected unless
-    explicit test mode is enabled. If no signing key is supplied or configured,
-    keys registered by in-process exporters are tried; otherwise verification
-    fails closed.
+    the bundle, chain, and record metadata hashes; unsigned dev placeholders are
+    rejected unless explicit test mode is enabled. If no signing key is supplied
+    or configured, verification fails closed.
     """
     candidate_keys = _candidate_signing_keys(signing_key)
     allow_unsigned = _unsigned_verify_allowed(allow_unsigned)
@@ -403,8 +413,26 @@ def verify_worm_chain(
             if not allow_unsigned:
                 return False, f"Unsigned WORM record at index {idx}"
         elif candidate_keys:
+            metadata = None
+            if all(
+                field in export
+                for field in ("ticket_id", "exported_at", "exported_by")
+            ):
+                metadata = _record_metadata(
+                    export.get("ticket_id"),
+                    export.get("exported_at"),
+                    export.get("exported_by"),
+                )
             if not any(
-                hmac.compare_digest(signature, _sign_hash(key, bundle_hash, chain_hash))
+                hmac.compare_digest(
+                    signature, _sign_hash(key, bundle_hash, chain_hash, metadata)
+                )
+                or (
+                    metadata is not None
+                    and hmac.compare_digest(
+                        signature, _sign_hash(key, bundle_hash, chain_hash)
+                    )
+                )
                 for key in candidate_keys
             ):
                 return False, f"Signature mismatch at index {idx}"
@@ -483,8 +511,6 @@ class AuditExporter:
     ):
         key = signing_key if signing_key is not None else AUDIT_SIGNING_KEY
         self._signing_key = key.encode() if key else None
-        if self._signing_key:
-            _WORM_KNOWN_KEYS.add(self._signing_key)
         self._worm_enabled_override = worm_enabled
         self._worm_dir_override = Path(worm_dir).resolve() if worm_dir is not None else None
         self._allow_unsigned_verify = allow_unsigned_verify
@@ -511,11 +537,16 @@ class AuditExporter:
         canonical = json.dumps(bundle_data, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode()).hexdigest()
 
-    def _sign_bundle(self, bundle_hash: str, chain_hash: Optional[str] = None) -> str:
-        """Sign bundle and chain hashes with HMAC-SHA256 (dev placeholder without key)."""
+    def _sign_bundle(
+        self,
+        bundle_hash: str,
+        chain_hash: Optional[str] = None,
+        metadata: Optional[str] = None,
+    ) -> str:
+        """Sign bundle, chain, and metadata hashes with HMAC-SHA256 (dev placeholder without key)."""
         if not self._signing_key:
             return "dev-unsigned-" + bundle_hash[:16]
-        return _sign_hash(self._signing_key, bundle_hash, chain_hash)
+        return _sign_hash(self._signing_key, bundle_hash, chain_hash, metadata)
 
     def _worm_state(self) -> tuple[Optional[str], int]:
         """Return the last persisted chain hash and record count."""
@@ -549,12 +580,17 @@ class AuditExporter:
     def _sign_and_publish(self, bundle_data: dict[str, Any]) -> AuditBundle:
         """Hash, chain, sign, and persist a bundle payload."""
         bundle_hash = self._compute_bundle_hash(bundle_data)
+        metadata = _record_metadata(
+            bundle_data["ticket_id"],
+            bundle_data["exported_at"],
+            bundle_data["exported_by"],
+        )
         if self._worm_enabled():
             # Hold the lock across reading the chain head, signing, and append.
             with _worm_lock(self._worm_dir()):
                 last_chain, prior_count = self._worm_state()
                 chain_hash = _chain_hash(last_chain, bundle_hash)
-                signature = self._sign_bundle(bundle_hash, chain_hash)
+                signature = self._sign_bundle(bundle_hash, chain_hash, metadata)
                 bundle = AuditBundle(
                     ticket_id=bundle_data["ticket_id"],
                     ticket=bundle_data["ticket"],
@@ -570,7 +606,7 @@ class AuditExporter:
                     _append_anchor_record(anchor_path, chain_hash, prior_count + 1)
         else:
             chain_hash = _chain_hash(None, bundle_hash)
-            signature = self._sign_bundle(bundle_hash, chain_hash)
+            signature = self._sign_bundle(bundle_hash, chain_hash, metadata)
             bundle = AuditBundle(
                 ticket_id=bundle_data["ticket_id"],
                 ticket=bundle_data["ticket"],
@@ -596,6 +632,7 @@ class AuditExporter:
         conn = get_conn()
         try:
             with conn.cursor() as cur:
+                cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 cur.execute(
                     """
                     SELECT id, idempotency_key, service_name, description, status,
@@ -675,7 +712,10 @@ class AuditExporter:
                 return False
         elif bundle.signature.startswith("dev-unsigned-"):
             return False
-        expected_signature = self._sign_bundle(bundle_hash, chain_hash)
+        metadata = _record_metadata(
+            bundle.ticket_id, bundle.exported_at, bundle.exported_by
+        )
+        expected_signature = self._sign_bundle(bundle_hash, chain_hash, metadata)
         if not hmac.compare_digest(bundle.signature, expected_signature):
             return False
         if previous_chain_hash is not None:

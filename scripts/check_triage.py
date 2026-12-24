@@ -2403,17 +2403,18 @@ def check_worm_chain_and_tamper():
 
     with tempfile.TemporaryDirectory() as tmp:
         worm_dir = Path(tmp)
+        signing_key = generate_signing_key()
         exporter = AuditExporter(
-            signing_key=generate_signing_key(), worm_enabled=True, worm_dir=worm_dir
+            signing_key=signing_key, worm_enabled=True, worm_dir=worm_dir
         )
         b1 = exporter._sign_and_publish(bundle_data("1", "first"))
         b2 = exporter._sign_and_publish(bundle_data("2", "second"))
         records = load_worm_records(worm_dir)
         assert len(records) == 2
         assert b2.chain_hash != b1.chain_hash
-        valid, err = verify_worm_chain(records)
+        valid, err = verify_worm_chain(records, signing_key=signing_key)
         assert valid and err is None, err
-        valid, err, count = verify_worm_log(worm_dir)
+        valid, err, count = verify_worm_log(worm_dir, signing_key=signing_key)
         assert valid and err is None and count == 2
 
         # Rewriting a persisted record must break the chain
@@ -2423,7 +2424,7 @@ def check_worm_chain_and_tamper():
         first["bundle_hash"] = "0" * 64
         lines[0] = json.dumps(first, sort_keys=True)
         worm_file.write_text("\n".join(lines) + "\n")
-        valid, err, _ = verify_worm_log(worm_dir)
+        valid, err, _ = verify_worm_log(worm_dir, signing_key=signing_key)
         assert not valid and err and "Chain hash mismatch" in err
     return "WORM chain links verified; persisted-record tamper detected"
 

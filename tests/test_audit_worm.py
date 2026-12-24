@@ -122,6 +122,34 @@ def test_worm_log_detects_chain_and_signature_tampering(tmp_path):
     assert not valid and "Chain hash mismatch" in error
 
 
+def test_worm_record_metadata_is_signature_bound(tmp_path):
+    signing_key = generate_signing_key()
+    exporter = AuditExporter(
+        signing_key=signing_key, worm_enabled=True, worm_dir=tmp_path
+    )
+    exporter._sign_and_publish(_bundle_data("1", "first"))
+    records = load_worm_records(tmp_path)
+
+    tampered = copy.deepcopy(records)
+    tampered[0]["exported_by"] = "someone-else"
+    valid, error = verify_worm_chain(tampered, signing_key=signing_key)
+    assert not valid and "Signature mismatch" in error
+
+
+def test_verify_worm_chain_fails_closed_without_configured_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(audit_export, "AUDIT_SIGNING_KEY", "")
+    monkeypatch.delenv("AUDIT_SIGNING_KEY", raising=False)
+    signing_key = generate_signing_key()
+    exporter = AuditExporter(
+        signing_key=signing_key, worm_enabled=True, worm_dir=tmp_path
+    )
+    exporter._sign_and_publish(_bundle_data("1", "first"))
+    records = load_worm_records(tmp_path)
+
+    valid, error = verify_worm_chain(records)
+    assert not valid and "Signing key required" in error
+
+
 def test_unsigned_dev_bundle_does_not_verify_except_explicit_test_mode(monkeypatch):
     exporter = AuditExporter(signing_key="", worm_enabled=False)
     bundle = exporter._sign_and_publish(_bundle_data("1", "unsigned"))

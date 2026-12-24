@@ -152,6 +152,13 @@ def test_mcp_ro_rotation_terminates_existing_sessions():
     assert "usename = 'mcp_ro'" in source
 
 
+def test_audit_export_reads_ticket_and_events_in_one_snapshot():
+    import app.audit_export as audit_export
+
+    source = inspect.getsource(audit_export.AuditExporter.export_ticket_audit)
+    assert "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ" in source
+
+
 def test_clear_claim_deletes_claim_and_sla_keys():
     class FakeRedis:
         def __init__(self):
