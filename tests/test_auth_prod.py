@@ -82,6 +82,14 @@ def test_prod_static_approver_token_rejected(monkeypatch, fake_redis):
     assert exc.value.status_code == 401
 
 
+def test_oidc_jwks_cache_defaults_to_always_refresh(monkeypatch):
+    monkeypatch.delenv("OIDC_JWKS_CACHE_SECONDS", raising=False)
+    assert oidc._jwks_cache_seconds() == 0.0
+    monkeypatch.setenv("OIDC_JWKS_CACHE_SECONDS", "30")
+    assert oidc._jwks_cache_seconds() == 30.0
+    assert oidc._cache_control_max_age("public, max-age=120") == 120.0
+
+
 def test_prod_oidc_mfa_success(monkeypatch):
     set_mode(monkeypatch, "prod")
 
@@ -142,9 +150,15 @@ def test_oidc_validator_requires_aud_exp_iss_sub(monkeypatch):
 
     monkeypatch.setattr(oidc, "OIDC_ISSUER", "http://localhost:8080")
     monkeypatch.setattr(oidc, "OIDC_AUDIENCE", "mock-audience")
+    monkeypatch.delenv("OIDC_ISSUER", raising=False)
+    monkeypatch.delenv("OIDC_AUDIENCE", raising=False)
     validator = oidc.OIDCValidator()
-    validator._jwks_cache = mock_oidc._JWKS
-    validator._jwks_fetched_at = time.time()
+
+    async def fake_get_jwks(force_refresh=False):
+        return mock_oidc._JWKS
+
+    monkeypatch.setattr(validator, "get_jwks", fake_get_jwks)
+    monkeypatch.setattr(oidc, "is_token_revoked", lambda _token: False)
     claims = {
         "sub": "alice",
         "roles": ["approver"],
