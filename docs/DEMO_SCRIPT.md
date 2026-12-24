@@ -13,6 +13,10 @@ Reset the local demo database when needed:
 scripts/demo_reset.sh        # asks for confirmation; removes Docker volumes only
 ```
 
+Gated sandbox: set a Basic auth credential before starting (e.g. `CONSOLE_BASIC_AUTH=tester:change-me scripts/demo_up.sh`). `/console` then returns 401 without matching Basic auth; expose through a tunnel/reverse proxy for testers. API endpoints remain key-protected; use a unique credential and remove it after the session.
+
+Real local IdP (Keycloak): `docker compose -f docker-compose.yml -f docker-compose.idp.yml up -d keycloak` imports realm `triage` (`approver/approver-pass`, `submitter/submitter-pass`). For production-mode OIDC enforcement set `ENV=prod`, `MFA_REQUIRED_ROLES=approver,admin`, a 32+ char `AUDIT_SIGNING_KEY`, and point the API at `OIDC_ISSUER=http://keycloak:8080/realms/triage`, `OIDC_AUDIENCE=triage`, `OIDC_JWKS_URL=http://keycloak:8080/realms/triage/protocol/openid-connect/certs`; request tokens inside the compose network (`docker compose run --rm --no-deps -T api python ...`). Static submitter/approver keys are rejected in prod.
+
 ## Walkthrough (5 minutes)
 1. **Start here (default):** explain the problem (GMP intake triage), the three-step flow, and the recorded proof card (20 golden cases + local readiness snapshot).
 2. **Run a sample:** click **Routine calibration request**. Point out:

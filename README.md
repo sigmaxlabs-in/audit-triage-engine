@@ -48,13 +48,13 @@ Requirements: Docker Compose, curl, and a Groq and/or OpenRouter API key for tri
    ```bash
    docker compose exec -T api python scripts/reingest_sops.py
    ```
-   Or run the one-command demo launcher (creates `.env` from `.env.ci` if missing, waits for health, ingests SOPs): `scripts/demo_up.sh`. A scripted walkthrough is in [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md); `scripts/verify_all.sh` runs the local verification suite against Compose services.
+   Or run the one-command demo launcher (creates `.env` from `.env.ci` if missing, waits for health, ingests SOPs): `scripts/demo_up.sh`. A scripted walkthrough is in [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md); `scripts/verify_all.sh` runs the local verification suite against Compose services. Optional local Keycloak for real OIDC testing: `docker compose -f docker-compose.yml -f docker-compose.idp.yml up -d keycloak`. Optional `/console` gate: set `CONSOLE_BASIC_AUTH=user:password`.
 4. Open the local demo console: **http://localhost:8000/console**
    - **Start here** (default) is a three-step reviewer flow: **API keys** → run a sample ticket or write your own → read the inline result explainer (route verdict, plain-English meaning, 5-stage decision path, five safety-gate checks, reasons, cited SOPs, evidence, audit trail, and next actions). Four one-click sample cards cover auto-approve, human review, out-of-scope, and injection; live runs stay on **Start here** and offer a link into the full record.
    - **Proof & cases** holds the read-only **Readiness** snapshot of the latest `evals/readiness_report_*.json` (prod-profile smoke, synthetic scale metrics, latest eval gates) and all 20 recorded golden cases. Refresh readiness from the CLI (the console has no run button): `docker compose exec -T api python scripts/readiness_check.py --docs 1000` writes a timestamped report and exits non-zero on failure.
    - Click **API keys** and paste the submitter key and a per-user approver token from `APPROVER_TOKENS` (stored only in `sessionStorage`; never embedded in HTML).
    - **Inspect & review** shows the pending-approvals queue, evidence, audit timeline, claim/release, review attestation, and approve/reject actions; **API tester** exercises all ten HTTP endpoints (nine paths; `GET` and `POST` share `/v1/tickets`).
-   - `/console` is an unauthenticated local demo — do not expose it to the internet without an access gate.
+   - `/console` is an unauthenticated local demo by default — set `CONSOLE_BASIC_AUTH=user:password` to gate it for a sandbox, and do not expose it publicly without TLS plus an access gate.
 
 ### Submit your first ticket (curl)
 
@@ -285,7 +285,7 @@ Full rationale: [docs/ENGINEERING_NOTES.md#design-decisions](docs/ENGINEERING_NO
 ## Deliberately not implemented yet
 
 - Persistent/deployed SOP re-ingest sync (watcher/cron/deploy trigger); `scripts/reingest_sops.py` is the plug point, and no persistent deployment sync exists.
-- Authenticated/public hosting of `/console`: it is an unauthenticated local demo page and has no front-door login of its own; only the API calls it makes are key-protected.
+- Authenticated/public hosting of `/console`: it is an unauthenticated local demo page by default; optional `CONSOLE_BASIC_AUTH` gates `/console` for a sandbox, but hosted deployment/TLS/access strategy is not implemented here; only the API calls it makes are key-protected.
 - Execution of `AUTO_APPROVED` tickets: `EXECUTED` is an FSM terminal for human approval only. `AUTO_APPROVED` tickets have no side effect to perform and are not transitioned further.
 - Live SSO/OIDC provider validation, MFA enrollment, e-signatures, two-person approval, queue assignment/notifications, hosted staging, and real ITSM/pilot integrations. OIDC JWT validation, MFA enforcement, and static-key rejection in production are implemented (`app/auth_oidc.py`) but not yet verified against a real IdP; local/dev uses static per-user tokens, Redis TTL claims, and the review checkbox (see [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md)).
 
@@ -299,7 +299,7 @@ These are roadmap items, not capabilities claimed by the current implementation.
 - **Worker liveness alerts use local Prometheus rules**; compose ships an Alertmanager service with placeholder `changeme` webhook receivers to `host.docker.internal:9093` (no real paging/on-call destination), and the queue has no assignment/notifications; claim/release uses Redis TTLs, and approve/reject still return 409 on a race.
 - **Optional paid fallback sends masked ticket/context data to a configured OpenAI-compatible provider** when enabled; it is off unless `PAID_LLM_*` is set.
 - **`mcp_ro` is application-path hardening**, not protection from the API/worker superuser or a DBA.
-- **`/console` is an unauthenticated local demo**; do not expose it publicly without an access gate.
+- **`/console` is an unauthenticated local demo by default**; set `CONSOLE_BASIC_AUTH` for a basic-auth gate in a sandbox and do not expose it publicly without TLS/reverse-proxy controls.
 - **The readiness check is local and synthetic, not production or 10M-scale proof.** Prod-profile smoke checks exercise local startup guards, auth/MFA/revocation behavior, and static Docker/compose/Alertmanager invariants without a deployed environment or real OIDC provider. The scale benchmark uses a generated local corpus (measured at 1,000 chunks; configurable thresholds) in a temporary schema to test metadata/filter/index seams; it does not measure 10M-document throughput, real multilingual retrieval, or production load. Skipped sections (`--skip-prod`/`--skip-scale`) report `skipped` (never `pass`), and a run that executes no section reports overall `fail`.
 - **The default embedder is English-focused** (`BAAI/bge-small-en-v1.5`, 384 dims). `EMBEDDING_MODEL` is a configuration seam for a future 384-dimensional multilingual model; no multilingual model or evaluation is included yet, and `language` filtering is a metadata seam on the current corpus.
 - **Delivery is at-least-once, not exactly-once**; recovery pauses while the worker is down, and free provider tiers can rate-limit or fail over.

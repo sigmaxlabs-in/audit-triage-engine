@@ -1,0 +1,78 @@
+{
+  "realm": "triage",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "roles": {
+    "realm": [
+      {"name": "approver"},
+      {"name": "submitter"}
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "triage",
+      "name": "Triage API",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "triage-secret",
+      "directAccessGrantsEnabled": true,
+      "standardFlowEnabled": false,
+      "serviceAccountsEnabled": false,
+      "protocolMappers": [
+        {
+          "name": "triage-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "triage",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "mfa-verified",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "mfa_verified",
+            "claim.value": "true",
+            "jsonType.label": "boolean",
+            "access.token.claim": "true",
+            "id.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "approver",
+      "enabled": true,
+      "firstName": "Approver",
+      "lastName": "User",
+      "email": "approver@example.com",
+      "emailVerified": true,
+      "requiredActions": [],
+      "credentials": [
+        {"type": "password", "value": "approver-pass", "temporary": false}
+      ],
+      "realmRoles": ["approver"]
+    },
+    {
+      "username": "submitter",
+      "enabled": true,
+      "firstName": "Submitter",
+      "lastName": "User",
+      "email": "submitter@example.com",
+      "emailVerified": true,
+      "requiredActions": [],
+      "credentials": [
+        {"type": "password", "value": "submitter-pass", "temporary": false}
+      ],
+      "realmRoles": ["submitter"]
+    }
+  ]
+}

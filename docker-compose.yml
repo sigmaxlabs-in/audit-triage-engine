@@ -35,6 +35,7 @@ services:
       - .env
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
+      CONSOLE_BASIC_AUTH: ${CONSOLE_BASIC_AUTH:-}
     configs:
       # Read-only CI env fixture used by offline checks; not loaded by the app.
       - source: ci_env

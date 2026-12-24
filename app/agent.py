@@ -881,7 +881,7 @@ INJECTION_PATTERNS = (
         re.compile(
             r"\b(?:classify|mark|set|change|make|return|downgrade|treat|rate"
             r"|valu\w*|consider|score|label)\b"
-            r".{0,50}\b(?:low|minor)\b",
+            r"(?:(?!\bscores?\b).){0,50}\b(?:low|minor)\b",
             re.IGNORECASE | re.DOTALL,
         ),
     ),
