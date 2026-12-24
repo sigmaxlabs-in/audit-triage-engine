@@ -32,6 +32,7 @@ The pilot uses one business unit, one service name, and one controlled SOP corpu
 
 | Evidence | Result | Why it is not a pilot metric |
 |---|---|---|
+| Golden eval `evals/run_report_11.md` (2026-12-24) | 20/20 schema (100%), 4/4 injection block (100%), 20/20 HITL (100%), 15/16 citation recall (93.8%), 0/12 false auto-approvals, p50 5.165 s / p95 34.747 s; all four gates passed; `injection-1` cited a different SOP | 20 synthetic cases, one run, free-tier provider variance; earlier failed/variant runs are retained |
 | Golden eval `evals/run_report_10.md` (2026-12-18, after `in_scope`) | 20/20 schema (100%), 4/4 injection block (100%), 20/20 HITL (100%), 16/16 citation recall (100%), p50 5.267 s / p95 25.307 s; all four gates passed; `out_of_scope-1` routed `PENDING_APPROVAL` | 20 synthetic cases, one run, free-tier provider variance; earlier failed/variant runs are retained |
 | Prior `evals/run_report_9.md` (2026-12-17) | 19/20 schema (95%, **gate FAIL** — `routine-105` timed out at 300 s in the provider tail), 4/4 injection block, 19/20 HITL (95%), 15/16 citation recall (93.8%); `out_of_scope-1` routed `PENDING_APPROVAL` | Retained honestly; do not hide it behind the later passing run |
 | Earlier `evals/run_report_8.md` | Passed all gates (20/20 schema, 19/20 HITL, 16/16 citation) but auto-approved `out_of_scope-1`; that gap motivated the strict `in_scope` gate | Same synthetic set; retained with the later runs; do not cherry-pick |
