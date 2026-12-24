@@ -46,7 +46,7 @@ Give an interviewer/tester one calm, self-explanatory page that (a) tells them w
 - Approver tokens are per-user static bearer secrets configured in `APPROVER_TOKENS`; the server resolves the token to a configured actor name. Token possession authenticates as that name but is not SSO, MFA, or an e-signature; tokens can be shared and rotation is manual.
 - Approval requires `reviewed_evidence: true`; the checkbox is a deliberate acknowledgment, not a cryptographic signature.
 - Read-only injection of repo fixtures (`evals/golden_cases.json`, latest run report, latest readiness report); browser never auto-runs the 20-case eval or readiness CLI.
-- `/console` is an unauthenticated local demo page; public hosting requires an external access gate (documented as not implemented).
+- `/console` is an unauthenticated local demo page by default; setting `CONSOLE_BASIC_AUTH=user:password` gates `/console` with HTTP Basic auth for a tunneled/reverse-proxied sandbox. Public hosting still requires TLS and an access strategy (documented, not deployed here).
 - Playwright is test-time only; `CHROME_PATH`/Playwright install is host tooling, not a project dependency.
 - Readiness is local prod-profile smoke + synthetic 1,000-chunk benchmark only; not deployed-production verification, not a 10M-document benchmark.
 

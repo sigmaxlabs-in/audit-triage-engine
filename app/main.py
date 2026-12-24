@@ -1,8 +1,11 @@
 import asyncio
+import base64
+import binascii
 import json
 import logging
 import os
 import re
+import secrets
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -164,6 +167,34 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Audit Triage Engine", lifespan=lifespan)
+
+
+def _console_basic_auth_ok(header: str | None, expected: str) -> bool:
+    if not header or not header.lower().startswith("basic "):
+        return False
+    try:
+        decoded = base64.b64decode(
+            header[6:].strip(), validate=True
+        ).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        return False
+    return secrets.compare_digest(decoded, expected)
+
+
+@app.middleware("http")
+async def console_access_gate(request: Request, call_next):
+    expected = os.getenv("CONSOLE_BASIC_AUTH", "").strip()
+    if (
+        request.url.path == "/console"
+        and expected
+        and not _console_basic_auth_ok(request.headers.get("authorization"), expected)
+    ):
+        return Response(
+            "Authentication required",
+            status_code=401,
+            headers={"WWW-Authenticate": 'Basic realm="sandbox"'},
+        )
+    return await call_next(request)
 
 
 @app.middleware("http")
