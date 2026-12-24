@@ -236,6 +236,30 @@ def test_pilot_wilson_gate_passes_on_pre_registered_perfect_sample():
     assert not run_evals.evaluate_gates(failing, trials=10)["schema"]
 
 
+def test_eval_poll_uses_approver_read_key(monkeypatch):
+    monkeypatch.setenv("EVAL_READ_API_KEY", "")
+    monkeypatch.setenv("APPROVER_TOKENS", "Priya:approver-token-priya-123")
+    monkeypatch.setattr(run_evals, "SUBMITTER_API_KEY", "submitter-key")
+    seen = []
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"ticket": {"status": "AUTO_APPROVED", "triage_result": {}}}
+
+    class FakeClient:
+        def get(self, url, headers, timeout):
+            seen.append(headers["X-API-Key"])
+            return FakeResponse()
+
+    run_evals.poll_ticket(FakeClient(), "ticket-1")
+    assert seen == ["approver-token-priya-123"]
+    monkeypatch.setenv("EVAL_READ_API_KEY", "explicit-read-key")
+    assert run_evals._read_api_key() == "explicit-read-key"
+
+
 def test_gates_fail_closed_when_cases_have_no_injection_or_non_auto_cases():
     metrics = {
         "total": 1,
