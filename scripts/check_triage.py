@@ -848,6 +848,16 @@ def _rag_db_available():
         return False
 
 
+def _redis_available():
+    """Integration checks need Redis; CI's bare offline job has no Redis service."""
+    try:
+        from app.auth import _get_redis
+
+        return _get_redis() is not None
+    except Exception:
+        return False
+
+
 def check_long_description_keyword_retrieval():
     """Keyword retrieval must not drop a matching SOP because a long ticket has extra words."""
     if not _rag_db_available():
@@ -2339,6 +2349,8 @@ def check_oidc_mock_server_works():
 
 
 def check_audit_export_hmac_verify():
+    if not _rag_db_available():
+        return "skipped (no Postgres)"
     from app.audit_export import AuditExporter, generate_signing_key
     from app.db import get_conn
 
@@ -2806,6 +2818,8 @@ def check_day7_docs_reconciled():
 
 
 def check_claim_ttl_integration():
+    if not _redis_available():
+        return "skipped (no Redis)"
     import subprocess, sys
     result = subprocess.run([
         sys.executable, "-m", "scripts.test_claim_ttl"
@@ -2817,6 +2831,8 @@ def check_claim_ttl_integration():
 
 def check_crash_recovery_chaos():
     """Chaos suite: real mid-dequeue crash, sweep boundaries, duplicates, dependency failures."""
+    if not _redis_available() or not _rag_db_available():
+        return "skipped (no Redis/Postgres)"
     import subprocess, sys
     result = subprocess.run([
         sys.executable, "-m", "scripts.test_chaos_recovery"
@@ -3036,7 +3052,9 @@ def check_list_tickets_route_exists():
     fake_cursor.fetchall.return_value = [row]
     fake_conn = MagicMock()
     fake_conn.cursor.return_value.__enter__.return_value = fake_cursor
-    with patch("app.main.get_conn", return_value=fake_conn):
+    with patch("app.main.get_conn", return_value=fake_conn), patch(
+        "app.main.get_claim", return_value=None
+    ):
         response = list_tickets(
             status="PENDING_APPROVAL",
             reason="high",
