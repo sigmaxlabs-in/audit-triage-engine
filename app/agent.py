@@ -646,12 +646,19 @@ def _triage_messages(
     ]
 
 
+def _sanitize_log_text(value: object, limit: int = 300) -> str:
+    cleaned = "".join(
+        ch if ch.isprintable() and ch not in "\r\n" else " " for ch in str(value)
+    )
+    return cleaned[:limit]
+
+
 def _log_triage_attempt(
     attempt: int, outcome: str, message_count: int, error: str | None = None
 ) -> None:
-    detail = f" error={error}" if error else ""
+    detail = f" error={_sanitize_log_text(error)}" if error else ""
     print(
-        f"attempt={attempt}/{LLM_MAX_ATTEMPTS} outcome={outcome} "
+        f"attempt={attempt}/{LLM_MAX_ATTEMPTS} outcome={_sanitize_log_text(outcome)} "
         f"messages={message_count}{detail}",
         file=sys.stderr,
         flush=True,

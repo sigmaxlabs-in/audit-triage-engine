@@ -450,6 +450,16 @@ def list_tickets(
     }
 
 
+def _redact_triage_result_for_non_approver(ticket_payload: dict) -> None:
+    triage = ticket_payload.get("triage_result")
+    if isinstance(triage, dict):
+        ticket_payload["triage_result"] = {
+            key: value
+            for key, value in triage.items()
+            if key not in {"reasoning", "recommended_action"}
+        }
+
+
 @app.get("/v1/tickets/{ticket_id}")
 def get_ticket(
     ticket_id: uuid.UUID,
@@ -503,6 +513,7 @@ def get_ticket(
     if _role != "approver":
         ticket_payload.pop("description", None)
         ticket_payload.pop("idempotency_key", None)
+        _redact_triage_result_for_non_approver(ticket_payload)
         audit_events = []
     return {"ticket": ticket_payload, "audit_events": audit_events}
 

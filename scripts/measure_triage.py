@@ -336,7 +336,8 @@ def display_subset(value: bool | None) -> str:
 def display_text(value: str | None) -> str:
     if value is None:
         return "-"
-    return value.replace("|", "\\|").replace("\n", " ")
+    cleaned = re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", value)
+    return cleaned[:500].replace("|", "\\|")
 
 
 def print_results(rows: list["MeasurementRow"], measured_at_utc: str) -> None:

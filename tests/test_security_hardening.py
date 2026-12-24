@@ -1,5 +1,6 @@
 """Regression tests for P1 security-audit fixes."""
 
+import inspect
 import json
 import uuid
 
@@ -7,9 +8,11 @@ import pytest
 from pydantic import ValidationError
 
 import app.agent as agent
+import app.db as db
 import app.main as main
 import app.pii as pii
 from app.queue import clear_claim
+from scripts.measure_triage import display_text
 
 
 def test_retry_after_is_clamped():
@@ -119,6 +122,34 @@ def test_non_retryable_provider_error_does_not_trip_circuit_breaker(monkeypatch)
     assert agent._get_circuit_breaker("groq").can_attempt() is True
     assert agent._get_circuit_breaker("openrouter").can_attempt() is True
     agent._circuit_breakers.clear()
+
+
+def test_log_and_report_text_strip_control_characters():
+    clean = agent._sanitize_log_text("bad\r\n\x1b[31mline")
+    assert "\n" not in clean and "\r" not in clean and "\x1b" not in clean
+
+    report = display_text("ok\x1b[31m | injected\r\nnext")
+    assert "\x1b" not in report and "\r" not in report and "\n" not in report
+    assert "\\|" in report
+
+
+def test_non_approver_ticket_redaction_strips_model_free_text():
+    payload = {
+        "ticket": {"id": "t1"},
+        "triage_result": {
+            "severity": "LOW",
+            "reasoning": "echo leak",
+            "recommended_action": "do something",
+        },
+    }
+    main._redact_triage_result_for_non_approver(payload)
+    assert payload["triage_result"] == {"severity": "LOW"}
+
+
+def test_mcp_ro_rotation_terminates_existing_sessions():
+    source = inspect.getsource(db.init_db)
+    assert "pg_terminate_backend" in source
+    assert "usename = 'mcp_ro'" in source
 
 
 def test_clear_claim_deletes_claim_and_sla_keys():

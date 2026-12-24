@@ -287,6 +287,14 @@ def init_db():
                     "GRANT SELECT ON TABLE sop_chunks, tickets TO mcp_ro"
                 )
         conn.commit()
+        if mcp_ro_password:
+            # Rotation must terminate sessions authenticated with the old password.
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                    "WHERE usename = 'mcp_ro' AND pid <> pg_backend_pid()"
+                )
+            conn.commit()
     finally:
         conn.close()
 
