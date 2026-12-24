@@ -17,11 +17,16 @@ Supports repeated trials per case (``--trials N``) and reports two-sided Wilson
 import argparse
 import json
 import math
+import hashlib
 import os
 import sys
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -501,7 +506,7 @@ def _print_per_case_table(results: list[EvalResult], trials: int) -> None:
 
 def print_results(
     results: list[EvalResult], trials: int = 1, exit_on_failure: bool = True
-) -> None:
+) -> dict[str, bool]:
     _print_per_case_table(results, trials)
 
     # Print errors for failed cases (deduplicated)
@@ -603,6 +608,38 @@ def print_results(
 
     if exit_on_failure and not all(gates.values()):
         sys.exit(1)
+    return gates
+
+
+def _provenance(args: argparse.Namespace, cases_path: str) -> str:
+    digest = hashlib.sha256(Path(cases_path).read_bytes()).hexdigest()[:12]
+    lines = [
+        "## Evaluation provenance",
+        f"- Generated: {datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')}",
+        f"- API base: {API_BASE}",
+        f"- Cases: {Path(cases_path).name} (sha256:{digest})",
+        f"- Trials per case: {args.trials}",
+        f"- Concurrency: {args.concurrency}",
+        f"- Provider keys configured: GROQ={'yes' if os.getenv('GROQ_API_KEY') else 'no'}, "
+        f"OPENROUTER={'yes' if os.getenv('OPENROUTER_API_KEY') else 'no'}, "
+        f"PAID={'yes' if os.getenv('PAID_LLM_API_URL') else 'no'}",
+    ]
+    return "\n".join(lines)
+
+
+def _write_report(path: Path, text: str) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    candidate = path
+    counter = 1
+    while True:
+        try:
+            with candidate.open("x", encoding="utf-8") as handle:
+                handle.write(text)
+            return candidate
+        except FileExistsError:
+            candidate = path.with_name(f"{path.stem}_{counter}{path.suffix}")
+            counter += 1
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -620,9 +657,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=os.path.join(os.path.dirname(__file__), "golden_cases.json"),
         help="Path to golden cases JSON (default: evals/golden_cases.json).",
     )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Write the markdown report to a new timestamped file (never overwrites).",
+    )
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=1,
+        help="Concurrent case evaluations (1-4; default 1).",
+    )
     args = parser.parse_args(argv)
     if args.trials < 1 or args.trials > 20:
         parser.error("--trials must be between 1 and 20")
+    if args.concurrency < 1 or args.concurrency > 4:
+        parser.error("--concurrency must be between 1 and 4")
     return args
 
 
@@ -641,7 +692,23 @@ def main() -> None:
     client = httpx.Client(timeout=30.0)
     results: list[EvalResult] = []
     provider_limit_hit = False
+
+    def _eval_case(case: GoldenCase) -> EvalResult:
+        if args.concurrency == 1:
+            return evaluate_case(client, case)
+        with httpx.Client(timeout=30.0) as local_client:
+            return evaluate_case(local_client, case)
+
     for trial in range(1, args.trials + 1):
+        if args.concurrency > 1 and not provider_limit_hit:
+            pending = list(cases)
+            with ThreadPoolExecutor(max_workers=args.concurrency) as pool:
+                batch = list(pool.map(_eval_case, pending))
+            for result in batch:
+                results.append(result)
+                if result.actual_route == "PROVIDER_LIMIT":
+                    provider_limit_hit = True
+            continue
         for case in cases:
             if provider_limit_hit:
                 print(
@@ -673,7 +740,7 @@ def main() -> None:
                 f"Running {case.case_id} (trial {trial}/{args.trials})...",
                 file=sys.stderr,
             )
-            result = evaluate_case(client, case)
+            result = _eval_case(case)
             results.append(result)
             if result.actual_route == "PROVIDER_LIMIT":
                 provider_limit_hit = True
@@ -688,16 +755,24 @@ def main() -> None:
                     file=sys.stderr,
                 )
 
-    print_results(
-        results,
-        trials=args.trials,
-        exit_on_failure=not provider_limit_hit,
-    )
-
-    # Exit code: if provider limit hit, exit 2 (inconclusive)
     if provider_limit_hit:
         print("\n## Gate Status: INCONCLUSIVE — provider limit hit")
+
+    provenance = _provenance(args, cases_path)
+    report = StringIO()
+    with redirect_stdout(report):
+        print(provenance)
+        print()
+        gates = print_results(results, trials=args.trials, exit_on_failure=False)
+    output_text = report.getvalue()
+    sys.stdout.write(output_text)
+    if args.output is not None:
+        written = _write_report(args.output, output_text)
+        print(f"Report written: {written}", file=sys.stderr)
+    if provider_limit_hit:
         sys.exit(2)
+    if not all(gates.values()):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

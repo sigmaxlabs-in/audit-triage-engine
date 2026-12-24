@@ -1,11 +1,14 @@
 import asyncio
 import base64
 import binascii
+import hashlib
+import hmac
 import json
 import logging
 import os
 import re
 import secrets
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -15,7 +18,7 @@ from typing import Annotated, Literal
 import redis
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app.auth import validate_api_keys, Principal
@@ -281,6 +284,16 @@ def create_ticket(
     ),
     principal: Principal = Depends(get_current_principal_hybrid),
 ):
+    return _create_ticket_impl(payload, response, idempotency_key, principal)
+
+
+def _create_ticket_impl(
+    payload: TicketCreate,
+    response: Response,
+    idempotency_key: str,
+    principal: Principal,
+    source: str = "api",
+):
     ticket_id = uuid.uuid4()
     conn = get_conn()
 
@@ -349,6 +362,7 @@ def create_ticket(
                 "service": payload.service_name,
                 "requester": principal.actor_id,
                 "role": principal.role,
+                "source": source,
             },
         )
         conn.commit()
@@ -360,6 +374,52 @@ def create_ticket(
         conn.close()
 
     return {"ticket_id": str(ticket_id), "status": "RECEIVED"}
+
+
+@app.post("/v1/intake/webhook", status_code=201)
+async def intake_webhook(request: Request, response: Response):
+    secret = os.getenv("INTAKE_WEBHOOK_SECRET", "").strip()
+    if not secret:
+        raise HTTPException(status_code=503, detail="Webhook intake is not configured")
+    timestamp = request.headers.get("X-Webhook-Timestamp", "").strip()
+    signature = request.headers.get("X-Webhook-Signature", "").strip()
+    try:
+        timestamp_value = int(timestamp)
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail="Invalid webhook timestamp") from exc
+    if abs(time.time() - timestamp_value) > 300:
+        raise HTTPException(status_code=401, detail="Stale webhook timestamp")
+    body = await request.body()
+    expected = "sha256=" + hmac.new(
+        secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+    try:
+        data = json.loads(body)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="Webhook body must be an object")
+    body_idempotency_key = data.pop("idempotency_key", "")
+    idempotency_key = request.headers.get("Idempotency-Key") or body_idempotency_key
+    if not isinstance(idempotency_key, str) or not (1 <= len(idempotency_key) <= 128):
+        raise HTTPException(
+            status_code=400, detail="Idempotency-Key header or idempotency_key required"
+        )
+    try:
+        payload = TicketCreate(**data)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors()) from exc
+    source_header = request.headers.get("X-Webhook-Source", "generic")
+    source_name = re.sub(r"[^A-Za-z0-9_.-]", "", source_header)[:64] or "generic"
+    return _create_ticket_impl(
+        payload,
+        response,
+        idempotency_key,
+        Principal("submitter", f"webhook:{source_name}"),
+        source=f"webhook:{source_name}",
+    )
 
 
 class ApproveRequest(BaseModel):
