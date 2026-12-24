@@ -35,6 +35,18 @@ from app.agent import TriageDecision
 
 API_BASE = os.getenv("API_BASE", "http://localhost:8000")
 SUBMITTER_API_KEY = os.getenv("SUBMITTER_API_KEY", "")
+
+
+def _read_api_key() -> str:
+    """Use an approver/eval read key so full triage_result fields are visible."""
+    override = os.getenv("EVAL_READ_API_KEY", "").strip()
+    if override:
+        return override
+    for entry in os.getenv("APPROVER_TOKENS", "").split(","):
+        _, sep, token = entry.partition(":")
+        if sep and token.strip():
+            return token.strip()
+    return SUBMITTER_API_KEY
 POLL_INTERVAL = 1.0
 POLL_TIMEOUT = 300.0
 TERMINAL_STATES = {"AUTO_APPROVED", "PENDING_APPROVAL", "FAILED"}
@@ -116,7 +128,7 @@ def poll_ticket(client: httpx.Client, ticket_id: str) -> dict[str, Any]:
     while time.time() - start < POLL_TIMEOUT:
         response = client.get(
             f"{API_BASE}/v1/tickets/{ticket_id}",
-            headers={"X-API-Key": SUBMITTER_API_KEY},
+            headers={"X-API-Key": _read_api_key()},
             timeout=10.0,
         )
         response.raise_for_status()
