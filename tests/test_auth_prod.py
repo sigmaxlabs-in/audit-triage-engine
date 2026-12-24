@@ -58,6 +58,15 @@ def test_dev_static_approver_token_accepted(monkeypatch, fake_redis):
     assert oidc.require_approver(hybrid) == "Priya"
 
 
+def test_prod_static_submitter_token_rejected(monkeypatch, fake_redis):
+    set_mode(monkeypatch, "prod")
+    configure_static_keys(monkeypatch)
+
+    with pytest.raises(HTTPException) as exc:
+        auth.get_current_principal("submitter-key-123")
+    assert exc.value.status_code == 401
+
+
 def test_prod_static_approver_token_rejected(monkeypatch, fake_redis):
     set_mode(monkeypatch, "prod")
     configure_static_keys(monkeypatch)

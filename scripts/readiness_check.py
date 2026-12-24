@@ -263,7 +263,14 @@ except HTTPException as exc:
     assert exc.status_code == 401, exc.status_code
 else:
     raise AssertionError("static approver accepted by hybrid auth in prod")
-print("static approver API key rejected with 401 in prod")
+
+try:
+    auth.get_current_principal("submitter-key-123")
+except HTTPException as exc:
+    assert exc.status_code == 401, exc.status_code
+else:
+    raise AssertionError("static submitter accepted in prod")
+print("static submitter/approver API keys rejected with 401 in prod")
 """
 
 STATIC_APPROVER_DEV_TEST_SCRIPT = r"""
