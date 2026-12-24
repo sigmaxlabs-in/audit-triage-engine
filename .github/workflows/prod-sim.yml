@@ -1,0 +1,29 @@
+name: prod-sim-smoke
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 3 * * *'
+
+jobs:
+  prod-sim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Start prod-sim stack
+        run: |
+          chmod +x scripts/*.sh
+          scripts/prod_sim_up.sh
+
+      - name: Verify prod-sim stack
+        run: scripts/verify_prod_sim.sh
+
+      - name: Shutdown
+        if: always()
+        run: scripts/prod_sim_down.sh --volumes || true

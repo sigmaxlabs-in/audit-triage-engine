@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import math
@@ -8,6 +10,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import httpx
 import psycopg
 import redis
 from prometheus_client import start_http_server
@@ -47,6 +50,10 @@ MAX_RATE_LIMIT_DEFERRALS = 3
 RECOVERY_STALE_AFTER_SECONDS = 300
 RECOVERY_SWEEP_INTERVAL_SECONDS = 60
 MAX_DUE_TICKETS_PER_PASS = 100
+NOTIFY_QUEUE_KEY = "notify_queue"
+NOTIFY_DLQ_KEY = "notify_dlq"
+NOTIFY_MAX_ATTEMPTS = 3
+NOTIFY_TIMEOUT_SECONDS = 5.0
 MAX_EVIDENCE_MATCHES = 5
 MAX_EVIDENCE_SNIPPET_CHARS = 240
 MAX_EVIDENCE_ERROR_CHARS = 200
@@ -257,6 +264,7 @@ def _persist_routed_result(
     routing_state: str,
     routing_reason: str,
     triage_reason: str,
+    service_name: str | None = None,
 ) -> None:
     conn = get_conn()
     try:
@@ -283,6 +291,17 @@ def _persist_routed_result(
             },
         )
         conn.commit()
+        if routing_state == "PENDING_APPROVAL":
+            try:
+                enqueue_pending_notification(
+                    r, str(ticket_id), service_name, routing_reason
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Could not enqueue pending-approval notification ticket_id=%s error_type=%s",
+                    ticket_id,
+                    type(exc).__name__,
+                )
     except Exception:
         conn.rollback()
         raise
@@ -348,6 +367,74 @@ def promote_due_tickets(
             MAX_DUE_TICKETS_PER_PASS,
         )
     )
+
+
+def enqueue_pending_notification(
+    redis_client: redis.Redis,
+    ticket_id: str,
+    service_name: str | None,
+    routing_reason: str,
+) -> bool:
+    if not os.getenv("NOTIFY_WEBHOOK_URL", "").strip():
+        return False
+    payload = {
+        "ticket_id": str(ticket_id),
+        "service_name": service_name or "",
+        "routing_reason": routing_reason,
+        "attempts": 0,
+    }
+    redis_client.rpush(NOTIFY_QUEUE_KEY, json.dumps(payload, sort_keys=True))
+    return True
+
+
+def send_pending_notifications(
+    redis_client: redis.Redis, max_items: int = 10
+) -> int:
+    url = os.getenv("NOTIFY_WEBHOOK_URL", "").strip()
+    if not url:
+        return 0
+    secret = os.getenv("NOTIFY_WEBHOOK_SECRET", "").strip()
+    sent = 0
+    for _ in range(max_items):
+        raw = redis_client.lpop(NOTIFY_QUEUE_KEY)
+        if not raw:
+            break
+        try:
+            item = json.loads(raw)
+            if not isinstance(item, dict):
+                raise ValueError("notification item is not an object")
+        except (ValueError, TypeError):
+            redis_client.rpush(NOTIFY_DLQ_KEY, raw)
+            continue
+        attempts = int(item.get("attempts", 0)) + 1
+        body = json.dumps(
+            {
+                "ticket_id": item.get("ticket_id"),
+                "service_name": item.get("service_name"),
+                "routing_reason": item.get("routing_reason"),
+            },
+            sort_keys=True,
+        )
+        headers = {"Content-Type": "application/json"}
+        if secret:
+            headers["X-Notification-Signature"] = "sha256=" + hmac.new(
+                secret.encode(), body.encode(), hashlib.sha256
+            ).hexdigest()
+        try:
+            response = httpx.post(
+                url, content=body.encode(), headers=headers, timeout=NOTIFY_TIMEOUT_SECONDS
+            )
+            response.raise_for_status()
+        except Exception as exc:
+            item["attempts"] = attempts
+            if attempts >= NOTIFY_MAX_ATTEMPTS:
+                item["error"] = str(exc)[:200]
+                redis_client.rpush(NOTIFY_DLQ_KEY, json.dumps(item, sort_keys=True))
+            else:
+                redis_client.rpush(NOTIFY_QUEUE_KEY, json.dumps(item, sort_keys=True))
+        else:
+            sent += 1
+    return sent
 
 
 def _rate_limit_deferral_count(triage_result: Any) -> int:
@@ -579,6 +666,7 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
                     "PENDING_APPROVAL",
                     "provider_rate_limited_exhausted",
                     "provider_rate_limited_exhausted",
+                    service_name=ticket.get("service_name"),
                 )
                 # Record metrics for exhausted rate limit
                 severity = triage_data.get("severity", "UNKNOWN")
@@ -628,6 +716,7 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
             routing.state,
             routing.reason,
             outcome.reason,
+            service_name=ticket.get("service_name"),
         )
         # Record successful routing metrics
         severity = triage_data.get("severity", "UNKNOWN")
@@ -671,6 +760,7 @@ def run_worker():
                 if recovered:
                     logger.info(f"Recovery sweep re-enqueued stale tickets recovered_count={recovered}")
             promote_due_tickets(r)
+            send_pending_notifications(r)
             item = r.blmove(
                 TRIAGE_QUEUE_KEY,
                 PROCESSING_QUEUE_KEY,

@@ -3562,7 +3562,8 @@ def check_console_lists_all_api_endpoints():
         "/v1/tickets/{ticket_id}/release",
         "/v1/tickets/{ticket_id}/audit-export",
     }
-    assert api_paths == expected, f"Unexpected API surface: {sorted(api_paths)}"
+    expected_api = expected | {"/v1/intake/webhook"}
+    assert api_paths == expected_api, f"Unexpected API surface: {sorted(api_paths)}"
     ticket_methods = {
         method
         for route in app.routes
@@ -3614,7 +3615,7 @@ def check_console_lists_all_api_endpoints():
     assert "sessionStorage" in html and "localStorage" not in html
     assert "<script src" not in html and "https://" not in html and "@import" not in html
     assert 'X-API-Key' in html
-    return "all 10 HTTP endpoints across 9 paths and 4 reviewer-first tabs (Start here first/default) present; session-only keys; no external assets"
+    return "all 10 console HTTP endpoints + intake webhook path and 4 reviewer-first tabs (Start here first/default) present; session-only keys; no external assets"
 
 
 def check_console_readiness_tab_and_injection():
