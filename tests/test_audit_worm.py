@@ -3,10 +3,15 @@
 import copy
 import json
 import multiprocessing
+import os
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
+import app.audit_export as audit_export
 from app.audit_export import (
     AuditExporter,
     generate_signing_key,
@@ -176,6 +181,77 @@ def test_bundle_signature_and_chain_continuity_failures(tmp_path):
     records = load_worm_records(tmp_path)
     valid, error = verify_worm_chain(records, signing_key=generate_signing_key())
     assert not valid and "Signature mismatch" in error
+
+
+def test_chain_head_anchor_detects_truncation_and_deletion(tmp_path, monkeypatch):
+    signing_key = generate_signing_key()
+    anchor = tmp_path / "anchor" / "head.jsonl"
+    worm = tmp_path / "worm"
+    monkeypatch.setattr(audit_export, "AUDIT_CHAIN_HEAD_ANCHOR", str(anchor))
+    exporter = AuditExporter(signing_key=signing_key, worm_enabled=True, worm_dir=worm)
+    exporter._sign_and_publish(_bundle_data("1", "first"))
+    second = exporter._sign_and_publish(_bundle_data("2", "second"))
+
+    valid, error, count = verify_worm_log(worm, signing_key=signing_key)
+    assert valid and error is None and count == 2
+    assert json.loads(anchor.read_text().splitlines()[-1]) == {
+        "chain_hash": second.chain_hash,
+        "count": 2,
+    }
+
+    worm_file = next(worm.glob("audit-*.jsonl"))
+    lines = worm_file.read_text().splitlines()
+    worm_file.write_text("\n".join(lines[:-1]) + "\n")
+    valid, error, count = verify_worm_log(worm, signing_key=signing_key)
+    assert not valid and "anchor mismatch" in error.lower() and count == 1
+
+    worm_file.unlink()
+    valid, error, count = verify_worm_log(worm, signing_key=signing_key)
+    assert not valid and "empty" in error.lower() and count == 0
+
+    anchor.unlink()
+    valid, error, _ = verify_worm_log(worm, signing_key=signing_key)
+    assert not valid and "unreadable" in error.lower()
+
+
+def test_anchor_write_failure_fails_closed(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        audit_export, "AUDIT_CHAIN_HEAD_ANCHOR", str(tmp_path / "anchor.jsonl")
+    )
+
+    def fail_anchor(*_args, **_kwargs):
+        raise OSError("anchor unavailable")
+
+    monkeypatch.setattr(audit_export, "_append_anchor_record", fail_anchor)
+    exporter = AuditExporter(
+        signing_key=generate_signing_key(), worm_enabled=True, worm_dir=tmp_path / "worm"
+    )
+    with pytest.raises(OSError, match="anchor unavailable"):
+        exporter._sign_and_publish(_bundle_data("1", "first"))
+
+
+@pytest.mark.parametrize("mode", ["production", "Prod"])
+def test_audit_export_prod_env_aliases_enforce_guards(mode):
+    root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env.update(
+        {
+            "ENV": mode,
+            "AUDIT_SIGNING_KEY": "",
+            "AUDIT_EXPORT_PROVIDER": "local",
+            "AUDIT_EXPORT_BUCKET": "",
+            "AUDIT_WORM_ENABLED": "false",
+            "AUDIT_CHAIN_HEAD_ANCHOR": "",
+        }
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", "import app.audit_export"],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0 and "AUDIT_SIGNING_KEY" in proc.stderr
 
 
 if __name__ == "__main__":

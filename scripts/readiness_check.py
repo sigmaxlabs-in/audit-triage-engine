@@ -31,6 +31,13 @@ SCALE_THRESHOLDS = {
     "min_recall_at_10": 0.95,
     "require_unrelated_zero_result": True,
 }
+_BENCHMARK_THRESHOLD_KEYS = {
+    "min_recall_3": "min_recall_at_3",
+    "min_recall_10": "min_recall_at_10",
+    "max_p95_ms": "max_query_p95_ms",
+    "max_ingest_seconds": "max_ingest_seconds",
+    "require_unrelated_zero_result": "require_unrelated_zero_result",
+}
 
 
 def _utc_now():
@@ -138,7 +145,9 @@ def run_scale_section(docs: int) -> dict:
         }
 
     if isinstance(result.get("thresholds"), dict):
-        thresholds.update(result["thresholds"])
+        for source_key, target_key in _BENCHMARK_THRESHOLD_KEYS.items():
+            if source_key in result["thresholds"]:
+                thresholds[target_key] = result["thresholds"][source_key]
     source = result.get("metrics") if isinstance(result.get("metrics"), dict) else result
     for key in METRIC_KEYS:
         if key in source:
@@ -459,7 +468,7 @@ def run_prod_profile_smoke() -> dict:
 
 def _skipped_prod():
     return {
-        "status": "pass",
+        "status": "skipped",
         "checks": [],
         "details": "Skipped (--skip-prod)",
         "skipped": True,
@@ -468,7 +477,7 @@ def _skipped_prod():
 
 def _skipped_scale(docs):
     return {
-        "status": "pass",
+        "status": "skipped",
         "docs": docs,
         "metrics": _empty_metrics(),
         "thresholds": dict(SCALE_THRESHOLDS),
@@ -484,7 +493,11 @@ def build_report(docs: int, run_prod: bool = True, run_scale: bool = True, now=N
         "scale": run_scale_section(docs) if run_scale else _skipped_scale(docs),
     }
     executed = [s for s in sections.values() if not s.get("skipped")]
-    overall = "pass" if all(s.get("status") == "pass" for s in executed) else "fail"
+    overall = (
+        "fail"
+        if not executed
+        else ("pass" if all(s.get("status") == "pass" for s in executed) else "fail")
+    )
     return {
         "generated_at": _iso_utc(now),
         "git_sha": _git_sha(),

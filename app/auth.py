@@ -50,7 +50,11 @@ def is_token_revoked(token: str) -> bool:
     if r is None:
         return True
     try:
-        return bool(r.sismember(REVOKED_TOKENS_KEY, _token_digest(token)))
+        # Check digest first, then raw token for revocations stored before hashing.
+        return bool(
+            r.sismember(REVOKED_TOKENS_KEY, _token_digest(token))
+            or r.sismember(REVOKED_TOKENS_KEY, token)
+        )
     except Exception:
         return True
 

@@ -19,11 +19,12 @@ MFA_REQUIRED_ROLES = set(
     role.strip() for role in os.getenv("MFA_REQUIRED_ROLES", "approver,admin").split(",") if role.strip()
 )
 E_SIGNATURE_PROVIDER = os.getenv("E_SIGNATURE_PROVIDER", "").strip()  # e.g., "docusign", "adobesign"
-ENV = os.getenv("ENV", "dev").strip()  # "dev" or "prod"
+ENV = os.getenv("ENV", "dev").strip().lower()  # "dev", "prod", or "production"
+_PROD_ENVS = {"prod", "production"}
 
 
 def _is_prod() -> bool:
-    return ENV.strip().lower() == "prod" or os.getenv("ENV", "").strip().lower() == "prod"
+    return ENV in _PROD_ENVS or os.getenv("ENV", "").strip().lower() in _PROD_ENVS
 
 
 def _setting(name: str, module_value: str) -> str:

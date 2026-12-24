@@ -198,7 +198,7 @@ def test_main_skip_flags_do_not_run_skipped_sections(monkeypatch, tmp_path, caps
     report = json.loads(capsys.readouterr().out)
     assert report["overall_status"] == "pass"
     assert report["sections"]["prod_profile"]["status"] == "pass"
-    assert report["sections"]["scale"]["status"] == "pass"
+    assert report["sections"]["scale"]["status"] == "skipped"
     assert report["sections"]["scale"]["details"].lower().startswith("skipped")
 
     monkeypatch.setattr(readiness, "run_scale_section", lambda docs: pass_scale(docs))
@@ -207,8 +207,47 @@ def test_main_skip_flags_do_not_run_skipped_sections(monkeypatch, tmp_path, caps
     assert code == 0
     report = json.loads(capsys.readouterr().out)
     assert report["overall_status"] == "pass"
+    assert report["sections"]["prod_profile"]["status"] == "skipped"
     assert report["sections"]["prod_profile"]["details"].lower().startswith("skipped")
     assert report["sections"]["scale"]["status"] == "pass"
+
+
+def test_skipping_both_sections_reports_fail():
+    report = readiness.build_report(docs=10, run_prod=False, run_scale=False, now=FIXED_NOW)
+
+    assert report["overall_status"] == "fail"
+    assert report["sections"]["prod_profile"]["status"] == "skipped"
+    assert report["sections"]["scale"]["status"] == "skipped"
+
+
+def test_benchmark_threshold_keys_map_to_canonical_report_keys(monkeypatch):
+    result = {
+        "status": "pass",
+        "details": "ok",
+        "metrics": dict(METRICS),
+        "thresholds": {
+            "min_recall_3": 0.94,
+            "min_recall_10": 0.96,
+            "max_p95_ms": 250.0,
+            "max_ingest_seconds": 60.0,
+            "require_unrelated_zero_result": True,
+        },
+    }
+    monkeypatch.setattr(readiness, "run_scale_benchmark", lambda docs: result)
+
+    section = readiness.run_scale_section(docs=100)
+
+    assert section["status"] == "pass"
+    assert section["thresholds"] == {
+        "max_ingest_seconds": 60.0,
+        "max_query_p50_ms": 500.0,
+        "max_query_p95_ms": 250.0,
+        "min_recall_at_3": 0.94,
+        "min_recall_at_10": 0.96,
+        "require_unrelated_zero_result": True,
+    }
+    for stale in ("min_recall_3", "min_recall_10", "max_p95_ms"):
+        assert stale not in section["thresholds"]
 
 
 def test_write_report_uses_timestamp_and_never_overwrites(monkeypatch, tmp_path):

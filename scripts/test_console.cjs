@@ -20,7 +20,7 @@ const path = require("path");
 const { chromium } = require("playwright");
 
 const ROOT = path.resolve(__dirname, "..");
-const SHOTS = path.join(ROOT, "docs", "console");
+const SHOTS = process.env.SHOTS_DIR ? path.resolve(process.env.SHOTS_DIR) : path.join(ROOT, "docs", "console");
 const BASE = process.env.CONSOLE_URL || "http://localhost:8000/console";
 const ORIGIN = new URL(BASE).origin;
 

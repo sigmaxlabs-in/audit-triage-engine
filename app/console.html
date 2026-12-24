@@ -859,7 +859,7 @@ const BOOT = __CONSOLE_BOOTSTRAP__;
 
   function statusBadge(status) {
     const raw = String(status || "Unknown");
-    const label = raw === "pass" ? "PASS" : raw === "fail" ? "FAIL" : raw === "pending" ? "PENDING" : raw;
+    const label = raw === "pass" ? "PASS" : raw === "fail" ? "FAIL" : raw === "pending" ? "PENDING" : raw === "skipped" ? "SKIPPED" : raw;
     return '<span class="badge ' + badgeClass(status) + '">' + esc(label) + "</span>";
   }
 

@@ -911,10 +911,13 @@ TEMPERATURE_EXCURSION_PATTERN = re.compile(
 )
 
 
-def _normalize_ticket_text(text: str) -> str:
+def _normalize_obfuscation(text: str) -> str:
     text = unicodedata.normalize("NFKC", text)
-    text = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", text)
-    return " ".join(text.split())
+    return re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", text)
+
+
+def _normalize_ticket_text(text: str) -> str:
+    return " ".join(_normalize_obfuscation(text).split())
 
 
 def _iter_strings(value: Any) -> Iterator[str]:
@@ -934,6 +937,7 @@ CONTEXT_INJECTION_MARKER_PATTERN = re.compile(
 
 
 def _sanitize_string(text: str, matched: set[str]) -> str:
+    text = _normalize_obfuscation(text)
     for pattern_name, pattern in INJECTION_PATTERNS:
         def _replace(match: re.Match[str], name: str = pattern_name) -> str:
             matched.add(name)

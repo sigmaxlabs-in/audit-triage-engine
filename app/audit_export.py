@@ -6,9 +6,11 @@ the chain. Each bundle signature binds both the bundle hash and its chain hash,
 and verification paths check signatures plus chain continuity.
 
 Production requirement: the local JSONL WORM log is not externally immutable.
-For ``ENV=prod`` either anchor the chain head in an external append-only store
-(``AUDIT_CHAIN_HEAD_ANCHOR``) or upload bundles to an S3/GCS bucket configured
-with object lock/retention; the verifier must also be given the signing key
+For ``ENV=prod``/``production`` either set ``AUDIT_CHAIN_HEAD_ANCHOR`` to an
+append-only file path outside the WORM directory (each append records the
+chain head and count there; verification fails on missing/mismatched anchor or
+empty log) or upload bundles to an S3/GCS bucket configured with object
+lock/retention; the verifier must also be given the signing key
 (``AUDIT_SIGNING_KEY``) to authenticate signatures.
 """
 
@@ -36,7 +38,8 @@ from app.db import get_conn
 
 
 # Configuration
-ENV = os.getenv("ENV", "dev").strip()
+ENV = os.getenv("ENV", "dev").strip().lower()
+_IS_PROD = ENV in {"prod", "production"}
 AUDIT_SIGNING_KEY = os.getenv("AUDIT_SIGNING_KEY", "").strip()
 AUDIT_RETENTION_DAYS = int(os.getenv("AUDIT_RETENTION_DAYS", "2555"))  # 7 years default
 AUDIT_WORM_DIR = Path(os.getenv("AUDIT_WORM_DIR", "/var/lib/audit-worm")).resolve()
@@ -51,7 +54,7 @@ AUDIT_EXPORT_REGION = os.getenv("AUDIT_EXPORT_REGION", "us-east-1").strip()
 VALID_EXPORT_PROVIDERS = ("local", "s3", "gcs")
 
 # In production, signing key is required
-if ENV == "prod" and not AUDIT_SIGNING_KEY:
+if _IS_PROD and not AUDIT_SIGNING_KEY:
     raise RuntimeError("AUDIT_SIGNING_KEY is required in production (ENV=prod)")
 
 if AUDIT_EXPORT_PROVIDER not in VALID_EXPORT_PROVIDERS:
@@ -59,14 +62,14 @@ if AUDIT_EXPORT_PROVIDER not in VALID_EXPORT_PROVIDERS:
         f"AUDIT_EXPORT_PROVIDER={AUDIT_EXPORT_PROVIDER!r} must be one of {VALID_EXPORT_PROVIDERS}"
     )
 
-if ENV == "prod" and AUDIT_EXPORT_PROVIDER in ("s3", "gcs") and not AUDIT_EXPORT_BUCKET:
+if _IS_PROD and AUDIT_EXPORT_PROVIDER in ("s3", "gcs") and not AUDIT_EXPORT_BUCKET:
     raise RuntimeError(
         f"AUDIT_EXPORT_BUCKET is required when AUDIT_EXPORT_PROVIDER={AUDIT_EXPORT_PROVIDER}"
     )
 
 # In production local WORM must be paired with external chain-head anchoring;
 # S3/GCS sinks must use a bucket with object lock/retention enabled.
-if ENV == "prod" and AUDIT_WORM_ENABLED and AUDIT_EXPORT_PROVIDER == "local" and not AUDIT_CHAIN_HEAD_ANCHOR:
+if _IS_PROD and AUDIT_WORM_ENABLED and AUDIT_EXPORT_PROVIDER == "local" and not AUDIT_CHAIN_HEAD_ANCHOR:
     raise RuntimeError(
         "AUDIT_CHAIN_HEAD_ANCHOR is required in production with local WORM "
         "(or use an object-locked S3/GCS export sink)"
@@ -304,6 +307,45 @@ def _is_hex_digest(value: Any) -> bool:
     )
 
 
+def _anchor_path() -> Optional[Path]:
+    return Path(AUDIT_CHAIN_HEAD_ANCHOR) if AUDIT_CHAIN_HEAD_ANCHOR else None
+
+
+def _append_anchor_record(anchor_path: Path, chain_hash: str, count: int) -> None:
+    anchor_path.parent.mkdir(parents=True, exist_ok=True)
+    record = {"chain_hash": chain_hash, "count": count}
+    with anchor_path.open("a") as handle:
+        handle.write(json.dumps(record, sort_keys=True) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _read_last_anchor(anchor_path: Path) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    try:
+        lines = [
+            line.strip()
+            for line in anchor_path.read_text().splitlines()
+            if line.strip()
+        ]
+    except OSError as exc:
+        return None, f"Chain head anchor unreadable: {exc}"
+    if not lines:
+        return None, f"Chain head anchor is empty: {anchor_path}"
+    try:
+        record = json.loads(lines[-1])
+    except json.JSONDecodeError as exc:
+        return None, f"Malformed chain head anchor record: {exc}"
+    if (
+        not isinstance(record, dict)
+        or not _is_hex_digest(record.get("chain_hash"))
+        or isinstance(record.get("count"), bool)
+        or not isinstance(record.get("count"), int)
+        or record["count"] < 0
+    ):
+        return None, "Malformed chain head anchor record"
+    return record, None
+
+
 # Keys used by in-process exporters, so same-process log verification still
 # authenticates signatures when no key argument/env is supplied. External
 # verifiers must pass signing_key or configure AUDIT_SIGNING_KEY.
@@ -390,6 +432,24 @@ def verify_worm_log(
     valid, error = verify_worm_chain(
         records, signing_key=signing_key, allow_unsigned=allow_unsigned
     )
+    if not valid:
+        return valid, error, len(records)
+    anchor_path = _anchor_path()
+    if anchor_path is not None:
+        anchor, anchor_error = _read_last_anchor(anchor_path)
+        if anchor_error is not None:
+            return False, anchor_error, len(records)
+        if not records:
+            return False, "WORM log is empty but a chain head anchor exists", 0
+        last_chain = records[-1].get("chain_hash")
+        if anchor["count"] != len(records) or anchor["chain_hash"] != last_chain:
+            return (
+                False,
+                "Chain head anchor mismatch: "
+                f"anchor count {anchor['count']} / {anchor['chain_hash']}, "
+                f"log count {len(records)} / {last_chain}",
+                len(records),
+            )
     return valid, error, len(records)
 
 
@@ -457,17 +517,15 @@ class AuditExporter:
             return "dev-unsigned-" + bundle_hash[:16]
         return _sign_hash(self._signing_key, bundle_hash, chain_hash)
 
-    def _get_last_chain_hash(self) -> Optional[str]:
-        """Chain from the last persisted WORM record when WORM is enabled."""
-        if not self._worm_enabled():
-            return None
+    def _worm_state(self) -> tuple[Optional[str], int]:
+        """Return the last persisted chain hash and record count."""
         records = load_worm_records(self._worm_dir())
         if not records:
-            return None
+            return None, 0
         last = records[-1].get("chain_hash")
         if not isinstance(last, str):
             raise ValueError("Last WORM record is missing chain_hash")
-        return last
+        return last, len(records)
 
     def _write_worm_record(self, bundle: AuditBundle, bundle_hash: str) -> None:
         """Append a tamper-evident record to the WORM JSONL log."""
@@ -494,7 +552,8 @@ class AuditExporter:
         if self._worm_enabled():
             # Hold the lock across reading the chain head, signing, and append.
             with _worm_lock(self._worm_dir()):
-                chain_hash = _chain_hash(self._get_last_chain_hash(), bundle_hash)
+                last_chain, prior_count = self._worm_state()
+                chain_hash = _chain_hash(last_chain, bundle_hash)
                 signature = self._sign_bundle(bundle_hash, chain_hash)
                 bundle = AuditBundle(
                     ticket_id=bundle_data["ticket_id"],
@@ -506,6 +565,9 @@ class AuditExporter:
                     chain_hash=chain_hash,
                 )
                 self._write_worm_record(bundle, bundle_hash)
+                anchor_path = _anchor_path()
+                if anchor_path is not None:
+                    _append_anchor_record(anchor_path, chain_hash, prior_count + 1)
         else:
             chain_hash = _chain_hash(None, bundle_hash)
             signature = self._sign_bundle(bundle_hash, chain_hash)

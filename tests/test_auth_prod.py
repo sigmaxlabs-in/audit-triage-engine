@@ -152,6 +152,30 @@ def test_revoked_tokens_stored_hashed(monkeypatch, fake_redis):
     assert auth.is_token_revoked(token) is True
 
 
+def test_legacy_raw_revoked_token_still_rejected(fake_redis):
+    token = "approver-token-priya-123"
+    fake_redis.sadd(auth.REVOKED_TOKENS_KEY, token)
+
+    assert auth.is_token_revoked(token) is True
+    assert auth.is_token_revoked("other-token-123456") is False
+
+
+@pytest.mark.parametrize("mode", ["production", "Prod"])
+def test_production_env_aliases_enforce_mfa_and_startup_guards(monkeypatch, mode):
+    set_mode(monkeypatch, mode)
+    monkeypatch.setenv("OIDC_ISSUER", "")
+    monkeypatch.setenv("OIDC_AUDIENCE", "")
+    monkeypatch.setenv("OIDC_JWKS_URL", "")
+    monkeypatch.setenv("AUDIT_SIGNING_KEY", "")
+
+    with pytest.raises(RuntimeError, match="OIDC"):
+        oidc.validate_production_auth()
+
+    with pytest.raises(HTTPException) as exc:
+        oidc.require_mfa(Principal("approver", "alice", mfa_verified=False))
+    assert exc.value.status_code == 403
+
+
 def test_validate_production_auth_rejects_missing_oidc(monkeypatch):
     set_mode(monkeypatch, "prod")
     monkeypatch.setattr(oidc, "OIDC_ISSUER", "")
