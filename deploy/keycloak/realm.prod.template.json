@@ -1,0 +1,94 @@
+{
+  "realm": "triage",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "roles": {
+    "realm": [
+      {"name": "approver"},
+      {"name": "submitter"}
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "triage",
+      "name": "Triage API",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "__CLIENT_SECRET__",
+      "directAccessGrantsEnabled": true,
+      "standardFlowEnabled": false,
+      "serviceAccountsEnabled": false,
+      "protocolMappers": [
+        {
+          "name": "triage-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "triage",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "mfa-verified-attribute",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "mfa_verified",
+            "user.attribute": "mfa_verified",
+            "jsonType.label": "boolean",
+            "access.token.claim": "true",
+            "id.token.claim": "true",
+            "multivalued": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "approver-mfa",
+      "enabled": true,
+      "firstName": "Approver",
+      "lastName": "MFA",
+      "email": "approver-mfa@example.com",
+      "emailVerified": true,
+      "requiredActions": [],
+      "attributes": {"mfa_verified": ["true"]},
+      "credentials": [
+        {"type": "password", "value": "__APPROVER_MFA_PASSWORD__", "temporary": false}
+      ],
+      "realmRoles": ["approver"]
+    },
+    {
+      "username": "approver-nomfa",
+      "enabled": true,
+      "firstName": "Approver",
+      "lastName": "NoMFA",
+      "email": "approver-nomfa@example.com",
+      "emailVerified": true,
+      "requiredActions": [],
+      "attributes": {"mfa_verified": ["false"]},
+      "credentials": [
+        {"type": "password", "value": "__APPROVER_NOMFA_PASSWORD__", "temporary": false}
+      ],
+      "realmRoles": ["approver"]
+    },
+    {
+      "username": "submitter",
+      "enabled": true,
+      "firstName": "Submitter",
+      "lastName": "User",
+      "email": "submitter@example.com",
+      "emailVerified": true,
+      "requiredActions": [],
+      "credentials": [
+        {"type": "password", "value": "__SUBMITTER_PASSWORD__", "temporary": false}
+      ],
+      "realmRoles": ["submitter"]
+    }
+  ]
+}

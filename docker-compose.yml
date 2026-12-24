@@ -82,6 +82,18 @@ services:
     command:
       - '--config.file=/etc/alertmanager/alertmanager.yml'
       - '--storage.path=/alertmanager'
+    depends_on:
+      - alert-sink
+    restart: unless-stopped
+
+  alert-sink:
+    image: python:3.12.8-slim-bookworm@sha256:2199a62885a12290dc9c5be3ca0681d367576ab7bf037da120e564723292a2f0
+    command: ["python", "/app/alert_sink.py"]
+    environment:
+      ALERT_SINK_FILE: /data/alerts.jsonl
+    volumes:
+      - ./deploy/alert_sink.py:/app/alert_sink.py:ro
+      - alert_sink_data:/data
     restart: unless-stopped
 
 configs:
@@ -92,3 +104,4 @@ volumes:
   pgdata:
   redisdata:
   fastembed_cache:
+  alert_sink_data:

@@ -185,8 +185,11 @@ class OIDCValidator:
                     raw_roles = realm_access.get("roles", [])
             roles = list(raw_roles) if isinstance(raw_roles, (list, tuple)) else []
             amr = claims.get("amr") or []
-            mfa_verified = claims.get("mfa_verified") is True or (
-                isinstance(amr, (list, tuple)) and "mfa" in amr
+            raw_mfa = claims.get("mfa_verified")
+            mfa_verified = (
+                raw_mfa is True
+                or (isinstance(raw_mfa, str) and raw_mfa.strip().lower() == "true")
+                or (isinstance(amr, (list, tuple)) and "mfa" in amr)
             )
             return OIDCClaims(
                 sub=claims.get("sub", ""),
