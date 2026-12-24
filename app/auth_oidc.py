@@ -1,6 +1,7 @@
 """OIDC/SSO/MFA/e-signature integration points for production auth."""
 
 import os
+import re
 import sys
 from dataclasses import dataclass
 from typing import Optional
@@ -25,6 +26,20 @@ _PROD_ENVS = {"prod", "production"}
 
 def _is_prod() -> bool:
     return ENV in _PROD_ENVS or os.getenv("ENV", "").strip().lower() in _PROD_ENVS
+
+
+def _jwks_cache_seconds() -> float:
+    try:
+        return max(0.0, float(os.getenv("OIDC_JWKS_CACHE_SECONDS", "0").strip()))
+    except ValueError:
+        return 0.0
+
+
+def _cache_control_max_age(header: str | None) -> float | None:
+    if not header:
+        return None
+    match = re.search(r"(?:^|,)\s*max-age=(\d+)", header, re.IGNORECASE)
+    return float(match.group(1)) if match else None
 
 
 def _setting(name: str, module_value: str) -> str:
@@ -95,17 +110,18 @@ class OIDCValidator:
 
     def __init__(self):
         self._jwks_cache = None
-        self._jwks_fetched_at = 0
+        self._jwks_fetched_at = 0.0
+        self._jwks_cache_expires_at = 0.0
 
     async def get_jwks(self, force_refresh: bool = False):
-        """Fetch and cache JWKS from the configured URL."""
+        """Fetch JWKS; default is fresh per validation, opt-in cache via env."""
         import time
         import httpx
 
         if (
             not force_refresh
             and self._jwks_cache
-            and time.time() - self._jwks_fetched_at < 300
+            and time.time() < self._jwks_cache_expires_at
         ):
             return self._jwks_cache
 
@@ -118,6 +134,11 @@ class OIDCValidator:
             resp.raise_for_status()
             self._jwks_cache = resp.json()
             self._jwks_fetched_at = time.time()
+            ttl = _jwks_cache_seconds()
+            max_age = _cache_control_max_age(resp.headers.get("Cache-Control"))
+            if max_age is not None:
+                ttl = min(ttl, max_age)
+            self._jwks_cache_expires_at = self._jwks_fetched_at + ttl
             return self._jwks_cache
 
     async def validate_token(self, token: str) -> Optional[OIDCClaims]:
