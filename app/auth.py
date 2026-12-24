@@ -143,6 +143,12 @@ def get_current_principal(
     if submitter_key and secrets.compare_digest(
         x_api_key.encode(), submitter_key.encode()
     ):
+        if not _static_approvers_allowed():
+            raise HTTPException(
+                status_code=401,
+                detail="Static API-key submitter authentication is disabled in production",
+                headers={"WWW-Authenticate": "X-API-Key"},
+            )
         if is_token_revoked(x_api_key):
             raise HTTPException(
                 status_code=401,
