@@ -74,7 +74,7 @@ Key assumptions and deployment boundaries:
 - **Queue claim/locking:** `app/queue.py` provides claim/release endpoints with Redis TTL/SLA tracking; claim race returns 409, release requires the claimant, and idle claims auto-release. Both `GET /v1/tickets` and `GET /v1/tickets/{id}` include claim metadata for `PENDING_APPROVAL` tickets. Playwright E2E verifies auto-claim, a second approver seeing the claim, and release restoring the Claim button.
 - **Mock LLM mode:** `LLM_MOCK_MODE` in `app/agent.py` returns deterministic schema-valid JSON derived from the masked ticket/context and first retrieved SOP ID without provider calls; it refuses `ENV=prod`/`production`. CI copies `.env.ci` (dummy credentials + mock flag) to `.env`, ingests SOPs, and runs mock eval + Playwright E2E gates; offline Group 32 checks behavior and wiring.
 - **Audit export:** `app/audit_export.py` provides HMAC-SHA256-signed audit bundles (`AUDIT_SIGNING_KEY` required in prod), hash-chained append-only WORM JSONL storage (`AUDIT_WORM_ENABLED`, `AUDIT_WORM_DIR`), and optional S3-compatible (`AUDIT_EXPORT_PROVIDER=s3`) or GCS (`AUDIT_EXPORT_PROVIDER=gcs`) upload sinks.
-- **OIDC/MFA integration points:** `app/auth_oidc.py` provides stubs for OIDC token validation, MFA enforcement, and e-signature verification; gated by `ENV=prod`.
+- **OIDC/MFA integration points:** `app/auth_oidc.py` validates OIDC JWTs against JWKS (required `aud`/`exp`/`iss`/`sub`, per-validation JWKS freshness by default, revocation check), enforces MFA for approver roles, and rejects static API keys in `ENV=prod`/`production`; e-signature verification remains a stub. Not yet verified against a live IdP.
 
 ## 4.15 Paid-fallback threat detail (T15)
 
