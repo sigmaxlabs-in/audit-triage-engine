@@ -122,6 +122,27 @@ def test_worm_log_detects_chain_and_signature_tampering(tmp_path):
     assert not valid and "Chain hash mismatch" in error
 
 
+def test_legacy_bundle_signature_still_verifies():
+    signing_key = generate_signing_key()
+    exporter = AuditExporter(signing_key=signing_key, worm_enabled=False)
+    data = _bundle_data("1", "legacy")
+    bundle_hash = exporter._compute_bundle_hash(data)
+    chain_hash = audit_export._chain_hash(None, bundle_hash)
+    legacy_signature = audit_export._sign_hash(
+        signing_key.encode(), bundle_hash, chain_hash
+    )
+    bundle = audit_export.AuditBundle(
+        ticket_id=data["ticket_id"],
+        ticket=data["ticket"],
+        audit_events=[],
+        exported_at=data["exported_at"],
+        exported_by=data["exported_by"],
+        signature=legacy_signature,
+        chain_hash=chain_hash,
+    )
+    assert exporter.verify_bundle(bundle) is True
+
+
 def test_worm_record_metadata_is_signature_bound(tmp_path):
     signing_key = generate_signing_key()
     exporter = AuditExporter(

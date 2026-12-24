@@ -716,7 +716,11 @@ class AuditExporter:
             bundle.ticket_id, bundle.exported_at, bundle.exported_by
         )
         expected_signature = self._sign_bundle(bundle_hash, chain_hash, metadata)
-        if not hmac.compare_digest(bundle.signature, expected_signature):
+        legacy_signature = self._sign_bundle(bundle_hash, chain_hash)
+        if not (
+            hmac.compare_digest(bundle.signature, expected_signature)
+            or hmac.compare_digest(bundle.signature, legacy_signature)
+        ):
             return False
         if previous_chain_hash is not None:
             return chain_hash == _chain_hash(previous_chain_hash, bundle_hash)
