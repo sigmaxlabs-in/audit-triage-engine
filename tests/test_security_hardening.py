@@ -159,6 +159,21 @@ def test_audit_export_reads_ticket_and_events_in_one_snapshot():
     assert "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ" in source
 
 
+def test_persist_preserves_captured_sop_version(monkeypatch):
+    from unittest.mock import MagicMock
+    import workers.triage_worker as worker
+
+    monkeypatch.setattr(worker, "get_conn", lambda: MagicMock())
+    monkeypatch.setattr(worker, "_update_triage_result", lambda *_args, **_kw: None)
+    monkeypatch.setattr(worker, "transition_ticket", lambda *_args, **_kw: None)
+    monkeypatch.setattr(worker, "current_sop_version", lambda _conn: "latest999999")
+    data = {"sop_version": "snapshot1234"}
+    worker._persist_routed_result(
+        uuid.uuid4(), data, "AUTO_APPROVED", "eligible", "ok"
+    )
+    assert data["sop_version"] == "snapshot1234"
+
+
 def test_clear_claim_deletes_claim_and_sla_keys():
     class FakeRedis:
         def __init__(self):

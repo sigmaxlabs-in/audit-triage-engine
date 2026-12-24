@@ -25,7 +25,12 @@ mcp = MCPServer("AuditTriageTools")
 def search_sop_policy(query: str) -> dict:
     """Search SOP policy chunks for procedural guidance; use for policy questions, not ticket duplication checks. Returns up to three matching chunks with SOP IDs, sections, content, and scores."""
     try:
-        return {"matches": hybrid_search(query, top_k=3, conn_factory=get_mcp_conn)}
+        matches = hybrid_search(query, top_k=3, conn_factory=get_mcp_conn)
+        sop_version = next(
+            (match["sop_version"] for match in matches if match.get("sop_version")),
+            None,
+        )
+        return {"matches": matches, "sop_version": sop_version}
     except RuntimeError as exc:
         raise ToolError(str(exc)) from exc
 

@@ -329,7 +329,10 @@ def test_gather_mcp_context_passes_current_ticket_id_to_duplicate_tool():
     async def fake_call_tool(session, tool_name, arguments, tool_errors):
         calls.append((tool_name, arguments))
         if tool_name == "search_sop_policy":
-            return {"matches": [{"sop_id": "SOP-102", "rrf_score": 0.03}]}
+            return {
+                "matches": [{"sop_id": "SOP-102", "rrf_score": 0.03}],
+                "sop_version": "abc123def456",
+            }
         if tool_name == "get_service_sla_stats":
             return {"total_tickets": 0, "high_critical_count": 0}
         return {"open_tickets": [], "matching_total": 0}
@@ -356,3 +359,14 @@ def test_gather_mcp_context_passes_current_ticket_id_to_duplicate_tool():
         {"service_name": "quality", "current_ticket_id": "current-ticket"}
     ]
     assert context["duplicates"] == []
+    assert context["sop_version"] == "abc123def456"
+
+
+def test_triage_and_route_preserves_retrieval_snapshot_sop_version():
+    outcome, triage_data, routing = triage_worker.triage_and_route(
+        {"description": "Routine calibration scheduling request.", "service_name": "quality"},
+        {"sop_matches": [], "sop_version": "abc123def456", "tool_errors": {}},
+    )
+    assert outcome.decision is None
+    assert triage_data["sop_version"] == "abc123def456"
+    assert routing.state == "PENDING_APPROVAL"

@@ -284,7 +284,7 @@ def init_db():
                 cur.execute("REVOKE CREATE ON SCHEMA public FROM mcp_ro")
                 cur.execute("GRANT USAGE ON SCHEMA public TO mcp_ro")
                 cur.execute(
-                    "GRANT SELECT ON TABLE sop_chunks, tickets TO mcp_ro"
+                    "GRANT SELECT ON TABLE sop_chunks, tickets, sop_versions TO mcp_ro"
                 )
         conn.commit()
         if mcp_ro_password:

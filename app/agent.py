@@ -1167,6 +1167,7 @@ async def gather_mcp_context(
         "ticket_id": ticket_id,
         "service_name": service_name,
         "sop_matches": (search_result or {}).get("matches", []),
+        "sop_version": (search_result or {}).get("sop_version"),
         "sla": sla_result or {},
         "duplicates": (duplicates_result or {}).get("open_tickets", []),
         "duplicate_total": (duplicates_result or {}).get("matching_total"),

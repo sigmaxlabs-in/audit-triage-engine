@@ -1293,36 +1293,61 @@ def check_worker_recovers_stale_tickets():
         },
     ]
     redis_client = MagicMock()
-    redis_client.lpos.side_effect = [
-        None,
-        None,
-        None,
-        None,
-        b"already-in-queue",
-    ]
+    redis_client.eval.side_effect = [1, 1, 1, 1, 0]
 
     with patch("workers.triage_worker.get_conn", return_value=conn):
         recovered = triage_worker.recover_stale_tickets(redis_client, now=now)
 
     assert recovered == 4
-    assert redis_client.lpos.call_args_list == [
-        call("triage_queue", str(ticket_id))
-        for ticket_id in [*ticket_ids, queued_processing_id]
+    script = triage_worker.REQUEUE_STALE_TICKET_SCRIPT
+    assert redis_client.eval.call_args_list == [
+        call(
+            script,
+            3,
+            "triage_queue",
+            "triage_processing",
+            "triage_delayed_queue",
+            str(ticket_ids[0]),
+            "1",
+        ),
+        call(
+            script,
+            3,
+            "triage_queue",
+            "triage_processing",
+            "triage_delayed_queue",
+            str(ticket_ids[1]),
+            "1",
+        ),
+        call(
+            script,
+            3,
+            "triage_queue",
+            "triage_processing",
+            "triage_delayed_queue",
+            str(ticket_ids[2]),
+            "0",
+        ),
+        call(
+            script,
+            3,
+            "triage_queue",
+            "triage_processing",
+            "triage_delayed_queue",
+            str(ticket_ids[3]),
+            "1",
+        ),
+        call(
+            script,
+            3,
+            "triage_queue",
+            "triage_processing",
+            "triage_delayed_queue",
+            str(queued_processing_id),
+            "1",
+        ),
     ]
-    assert redis_client.lrem.call_args_list == [
-        call("triage_processing", 1, str(ticket_id))
-        for ticket_id in ticket_ids
-    ]
-    assert redis_client.lpush.call_args_list == [
-        call("triage_queue", str(ticket_id)) for ticket_id in ticket_ids
-    ]
-    lrem_index = redis_client.mock_calls.index(
-        call.lrem("triage_processing", 1, str(ticket_ids[0]))
-    )
-    lpush_index = redis_client.mock_calls.index(
-        call.lpush("triage_queue", str(ticket_ids[0]))
-    )
-    assert lrem_index < lpush_index
+    assert "LPOS" in script and "LREM" in script and "LPUSH" in script
     query = (
         conn.cursor.return_value.__enter__.return_value.execute.call_args.args
     )[0]
@@ -1330,10 +1355,7 @@ def check_worker_recovers_stale_tickets():
     assert "'CONTEXT_GATHERED'" in query
     assert "'RECEIVED'" in query
     assert "ORDER BY seq DESC" in query
-    redis_client.zrem.assert_has_calls([
-        call("triage_delayed_queue", str(ticket_id)) for ticket_id in ticket_ids
-    ])
-    return "recovery sweep re-enqueues stale work and only due deferred tickets"
+    return "recovery sweep re-enqueues stale work atomically and skips in-flight deferred retries"
 
 
 def check_recovery_cleans_processing_orphans():
@@ -3744,7 +3766,7 @@ def check_mcp_readonly_role_setup():
         "CREATE ROLE mcp_ro",
         "ALTER ROLE mcp_ro SET default_transaction_read_only = on",
         "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM mcp_ro",
-        "GRANT SELECT ON TABLE sop_chunks, tickets TO mcp_ro",
+        "GRANT SELECT ON TABLE sop_chunks, tickets, sop_versions TO mcp_ro",
     ):
         assert needle in init_source, f"init_db missing read-only role setup: {needle}"
 
@@ -3780,7 +3802,7 @@ def check_mcp_readonly_role_setup():
                 "postgresql://mcp_ro:pw@db:5432/triage",
                 row_factory=dict_row,
             )
-    return "MCP tools use MCP_DATABASE_URL; mcp_ro setup grants SELECT only on sop_chunks/tickets"
+    return "MCP tools use MCP_DATABASE_URL; mcp_ro setup grants SELECT only on sop_chunks/tickets/sop_versions"
 
 
 def main():
