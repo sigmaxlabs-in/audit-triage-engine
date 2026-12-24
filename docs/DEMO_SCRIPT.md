@@ -35,7 +35,7 @@ scripts/demo_reset.sh        # asks for confirmation; removes Docker volumes onl
 ## Honest limits to say out loud
 - Local prototype, not production or compliance-certified; no customer pilot yet.
 - Evaluated on synthetic golden/held-out cases; live-provider quality varies and real-provider held-out evaluation is a manual pre-release gate.
-- Static per-user bearer approver tokens in dev; prod requires OIDC/MFA configuration and rejects static approvers.
+- Static per-user bearer tokens are dev/test only; production requires OIDC/MFA configuration and rejects static submitter/approver API keys.
 - `/console` is an unauthenticated local demo; do not expose it publicly without an access gate.
 - PII masking and injection detection are pattern-based with documented gaps.
 - Readiness proof is local synthetic smoke/scale evidence, not deployed-production or 10M-document proof.

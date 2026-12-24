@@ -2946,12 +2946,24 @@ def check_call_llm_skips_open_circuit_breaker():
         cb.record_failure()
     assert cb.can_attempt() is False
 
-    try:
-        call_llm([{"role": "user", "content": "test"}])
-    except LLMConfigurationError as exc:
-        assert "GROQ_API_KEY" in str(exc)
-    except LLMTransportError:
-        pass
+    env = {
+        "GROQ_API_KEY": "offline-test-key",
+        "OPENROUTER_API_KEY": "",
+        "PAID_LLM_API_URL": "",
+        "PAID_LLM_API_KEY": "",
+        "PAID_LLM_MODEL": "",
+    }
+    with patch.dict(os.environ, env):
+        with patch(
+            "app.agent.httpx.post",
+            side_effect=AssertionError("open breaker must not call a provider"),
+        ):
+            try:
+                call_llm([{"role": "user", "content": "test"}])
+            except LLMTransportError as exc:
+                assert exc.reason_code == "circuit_open", exc.reason_code
+            else:
+                raise AssertionError("open circuit breaker did not stop provider calls")
     return "call_llm respects open circuit breaker on primary provider"
 
 
