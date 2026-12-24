@@ -56,12 +56,34 @@ PROMOTE_DUE_TICKETS_SCRIPT = """
 local due = redis.call(
     'ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, ARGV[2]
 )
+local promoted = 0
 for _, ticket_id in ipairs(due) do
-    if redis.call('ZREM', KEYS[1], ticket_id) == 1 then
+    if redis.call('LPOS', KEYS[2], ticket_id) or
+       redis.call('LPOS', KEYS[3], ticket_id) then
+        redis.call('ZREM', KEYS[1], ticket_id)
+    elseif redis.call('ZREM', KEYS[1], ticket_id) == 1 then
         redis.call('LPUSH', KEYS[2], ticket_id)
+        promoted = promoted + 1
     end
 end
-return #due
+return promoted
+"""
+
+REQUEUE_STALE_TICKET_SCRIPT = """
+local ticket_id = ARGV[1]
+if redis.call('LPOS', KEYS[1], ticket_id) then
+    return 0
+end
+local in_processing = redis.call('LPOS', KEYS[2], ticket_id)
+if in_processing and ARGV[2] ~= '1' then
+    return 0
+end
+redis.call('ZREM', KEYS[3], ticket_id)
+if in_processing then
+    redis.call('LREM', KEYS[2], 1, ticket_id)
+end
+redis.call('LPUSH', KEYS[1], ticket_id)
+return 1
 """
 
 
@@ -162,6 +184,8 @@ def triage_and_route(
         if outcome.decision is not None
         else {}
     )
+    if isinstance(context.get("sop_version"), str) and context["sop_version"].strip():
+        triage_data["sop_version"] = context["sop_version"].strip()[:12]
     triage_data["pii_masked"] = outcome.masked
     triage_data["context_injection"] = list(outcome.context_injection)
     triage_data["evidence"] = build_evidence_snapshot(context)
@@ -204,7 +228,8 @@ def _persist_deferred_result(
 ) -> None:
     conn = get_conn()
     try:
-        triage_data["sop_version"] = current_sop_version(conn)
+        if not triage_data.get("sop_version"):
+            triage_data["sop_version"] = current_sop_version(conn)
         _update_triage_result(conn, ticket_id, triage_data, "CONTEXT_GATHERED")
         log_audit_event(
             conn,
@@ -235,7 +260,8 @@ def _persist_routed_result(
 ) -> None:
     conn = get_conn()
     try:
-        triage_data["sop_version"] = current_sop_version(conn)
+        if not triage_data.get("sop_version"):
+            triage_data["sop_version"] = current_sop_version(conn)
         _update_triage_result(conn, ticket_id, triage_data, "CONTEXT_GATHERED")
         transition_ticket(
             conn,
@@ -314,9 +340,10 @@ def promote_due_tickets(
     return int(
         redis_client.eval(
             PROMOTE_DUE_TICKETS_SCRIPT,
-            2,
+            3,
             DELAYED_QUEUE_KEY,
             TRIAGE_QUEUE_KEY,
+            PROCESSING_QUEUE_KEY,
             current_time,
             MAX_DUE_TICKETS_PER_PASS,
         )
@@ -445,16 +472,23 @@ def recover_stale_tickets(
                 retry_at_epoch = last_activity.timestamp() + retry_after
             if retry_at_epoch > current_time.timestamp():
                 continue
+            allow_processing = last_activity <= stale_before
         elif last_activity > stale_before:
             continue
+        else:
+            allow_processing = True
 
         ticket_id = str(ticket["id"])
-        if redis_client.lpos(TRIAGE_QUEUE_KEY, ticket_id) is not None:
-            continue
-        redis_client.zrem(DELAYED_QUEUE_KEY, ticket_id)
-        redis_client.lrem(PROCESSING_QUEUE_KEY, 1, ticket_id)
-        redis_client.lpush(TRIAGE_QUEUE_KEY, ticket_id)
-        recovered += 1
+        promoted = redis_client.eval(
+            REQUEUE_STALE_TICKET_SCRIPT,
+            3,
+            TRIAGE_QUEUE_KEY,
+            PROCESSING_QUEUE_KEY,
+            DELAYED_QUEUE_KEY,
+            ticket_id,
+            "1" if allow_processing else "0",
+        )
+        recovered += int(promoted)
 
     return recovered
 

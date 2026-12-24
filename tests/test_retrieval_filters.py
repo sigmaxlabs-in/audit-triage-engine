@@ -81,6 +81,28 @@ def _run_hybrid_search(filters):
     return conn.cursor_obj.executed[0]
 
 
+def test_hybrid_search_carries_retrieval_snapshot_sop_version():
+    rows = [
+        {
+            "chunk_id": "c1",
+            "sop_id": "SOP-101",
+            "section": "s",
+            "content": "c",
+            "rrf_score": 0.031,
+            "sop_version": "abc123def456",
+        }
+    ]
+    conn = _FakeConn(rows)
+    with (
+        patch.object(rag, "get_embedder", return_value=_FakeEmbedder()),
+        patch.object(rag, "register_vector"),
+    ):
+        results = rag.hybrid_search("quality deviation", conn_factory=lambda: conn)
+    assert results[0]["sop_version"] == "abc123def456"
+    sql, _ = conn.cursor_obj.executed[0]
+    assert "sop_versions" in sql
+
+
 def test_hybrid_search_without_filters_keeps_existing_params_and_no_filter_sql():
     sql, params = _run_hybrid_search(None)
 
@@ -93,7 +115,7 @@ def test_hybrid_search_without_filters_keeps_existing_params_and_no_filter_sql()
         rag.MIN_RELEVANCE_SCORE,
         3,
     )
-    for column in ("region", "language", "version", "effective_from"):
+    for column in ("sc.region", "sc.language", "sc.version", "sc.effective_from"):
         assert column not in sql
 
     sql_empty, params_empty = _run_hybrid_search({})

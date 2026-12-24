@@ -278,7 +278,9 @@ def hybrid_search(
             FROM scored_results
             WHERE rrf_score > 0 AND rrf_score >= %s
         )
-        SELECT chunk_id, sop_id, section, content, rrf_score
+        SELECT chunk_id, sop_id, section, content, rrf_score,
+               (SELECT LEFT(corpus_hash, 12) FROM sop_versions
+                ORDER BY id DESC LIMIT 1) AS sop_version
         FROM ranked_results
         WHERE sop_rank = 1
         ORDER BY rrf_score DESC, chunk_id
@@ -312,13 +314,14 @@ def hybrid_search(
     for row in rows:
         score = float(row["rrf_score"])
         if is_relevant_score(score):
-            results.append(
-                {
-                    "chunk_id": row["chunk_id"],
-                    "sop_id": row["sop_id"],
-                    "section": row["section"],
-                    "content": row["content"],
-                    "rrf_score": score,
-                }
-            )
+            item = {
+                "chunk_id": row["chunk_id"],
+                "sop_id": row["sop_id"],
+                "section": row["section"],
+                "content": row["content"],
+                "rrf_score": score,
+            }
+            if row.get("sop_version"):
+                item["sop_version"] = row["sop_version"]
+            results.append(item)
     return results
