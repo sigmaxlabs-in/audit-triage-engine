@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -76,10 +77,15 @@ _REPORT_SUMMARY_MARKERS = (
 )
 
 
+def _eval_report_sort_key(path: Path) -> tuple[int, str]:
+    match = re.search(r"_(\d+)\.md$", path.name)
+    return (int(match.group(1)) if match else -1, path.name)
+
+
 def _load_latest_eval_report():
     reports = sorted(
         (PROJECT_ROOT / "evals").glob("run_report_*.md"),
-        key=lambda p: p.stat().st_mtime,
+        key=_eval_report_sort_key,
         reverse=True,
     )
     if not reports:

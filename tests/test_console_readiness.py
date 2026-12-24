@@ -130,6 +130,22 @@ def test_console_renders_when_readiness_report_missing_or_malformed(tmp_path, mo
     assert '"readiness_report": null' in malformed_body
 
 
+def test_load_latest_eval_report_picks_highest_report_number(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "PROJECT_ROOT", tmp_path)
+    evals = tmp_path / "evals"
+    older = evals / "run_report_2.md"
+    newer = evals / "run_report_10.md"
+    _write(older, "- Schema pass: 19/20\n")
+    _write(newer, "- Schema pass: 20/20\n")
+    os.utime(older, (2000, 2000))
+    os.utime(newer, (1000, 1000))
+
+    report = main._load_latest_eval_report()
+
+    assert report["name"] == "run_report_10.md"
+    assert report["summary"] == ["Schema pass: 20/20"]
+
+
 def _read_html():
     return (ROOT / "app" / "console.html").read_text(encoding="utf-8")
 
