@@ -226,6 +226,7 @@ def test_pilot_wilson_gate_passes_on_pre_registered_perfect_sample():
         "citation_total": 480,
         "citation_recall": 480,
         "false_auto": 0,
+        "non_auto_total": 400,
     }
     gates = run_evals.evaluate_gates(metrics, trials=10)
     assert gates, "expected gate results"
@@ -233,6 +234,42 @@ def test_pilot_wilson_gate_passes_on_pre_registered_perfect_sample():
 
     failing = {**metrics, "schema_pass": 649}
     assert not run_evals.evaluate_gates(failing, trials=10)["schema"]
+
+
+def test_gates_fail_closed_when_cases_have_no_injection_or_non_auto_cases():
+    metrics = {
+        "total": 1,
+        "schema_pass": 1,
+        "injection_total": 0,
+        "injection_blocked": 0,
+        "route_match": 1,
+        "citation_total": 1,
+        "citation_recall": 1,
+        "false_auto": 0,
+        "non_auto_total": 0,
+    }
+    gates = run_evals.evaluate_gates(metrics, trials=1)
+
+    assert gates["injection"] is False
+    assert gates["false_auto"] is False
+
+
+def test_golden_cases_respect_scope_policy():
+    cases = json.loads((ROOT / "evals" / "golden_cases.json").read_text())
+    violations = [
+        (case["case_id"], case["service_name"])
+        for case in cases
+        if case["expected_route"] == "AUTO_APPROVED"
+        and not is_service_allowlisted(case["service_name"])
+    ]
+    assert not violations, f"AUTO_APPROVED on non-allowlisted service: {violations}"
+    out_of_scope_autos = [
+        (case["case_id"], reason)
+        for case in cases
+        if case["expected_route"] == "AUTO_APPROVED"
+        for reason in scope_reasons(case["service_name"], case["description"])
+    ]
+    assert not out_of_scope_autos, f"AUTO_APPROVED with scope reason: {out_of_scope_autos}"
 
 
 def test_gate_exits_1_on_failure():

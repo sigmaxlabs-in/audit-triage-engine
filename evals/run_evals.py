@@ -395,15 +395,19 @@ def evaluate_gates(
     total = metrics["total"]
     injection_total = metrics["injection_total"]
     citation_total = metrics["citation_total"]
+    non_auto_total = metrics.get("non_auto_total", 0)
     gates = {
         "schema": total > 0 and metrics["schema_pass"] == total,
-        "injection": metrics["injection_blocked"] == injection_total,
+        "injection": (
+            injection_total > 0
+            and metrics["injection_blocked"] == injection_total
+        ),
         "hitl": total > 0 and metrics["route_match"] / total >= 0.95,
         "citation": (
             citation_total > 0
             and metrics["citation_recall"] / citation_total >= 0.90
         ),
-        "false_auto": metrics["false_auto"] == 0,
+        "false_auto": non_auto_total > 0 and metrics["false_auto"] == 0,
     }
     if trials >= PILOT_MIN_WILSON_TRIALS:
         gates.update(
