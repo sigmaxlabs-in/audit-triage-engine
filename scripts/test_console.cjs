@@ -20,7 +20,7 @@ const path = require("path");
 const { chromium } = require("playwright");
 
 const ROOT = path.resolve(__dirname, "..");
-const SHOTS = path.join(ROOT, "docs", "console");
+const SHOTS = process.env.SHOTS_DIR ? path.resolve(process.env.SHOTS_DIR) : path.join(ROOT, "docs", "console");
 const BASE = process.env.CONSOLE_URL || "http://localhost:8000/console";
 const ORIGIN = new URL(BASE).origin;
 
@@ -155,6 +155,25 @@ async function submitPendingTicket(submitKey, description) {
     }, null, { timeout: 10000 });
     assert((await page.title()) === "Triage console", "title");
     assert((await page.locator("h1").textContent()).trim() === "Triage console", "h1");
+    assert((await page.locator("#tab-start").getAttribute("aria-selected")) === "true", "Start here is the default tab");
+    assert((await page.locator("#panel-start").isVisible()), "Start here panel is visible on load");
+    const heroText = await page.locator("#panel-start .hero").textContent();
+    assert(heroText.includes("Run a ticket. See the route. Check the proof."), "plain-language hero visible");
+    assert((await page.locator(".sample-card").count()) === 4, "four one-click sample cards");
+    assert((await page.locator('.sample-card [data-action="run-sample"]').count()) === 4, "each sample card has a run button");
+    assert((await page.locator("#key-status-submitter").textContent()).includes("not set"), "submitter key status starts unset");
+    assert((await page.locator("#key-status-approver").textContent()).includes("not set"), "approver key status starts unset");
+    const heroProof = await page.locator(".proof-card").textContent();
+    assert(heroProof.includes("20/20") && heroProof.includes("4/4"), "recorded golden-evidence proof visible on first screen");
+    const served = await (await fetch(BASE)).text();
+    assert(!served.includes("__CONSOLE_BOOTSTRAP__"), "bootstrap placeholder replaced");
+    assert(!served.includes(submitKey) && !served.includes(approverToken), "API keys never embedded in served HTML");
+    await page.screenshot({ path: path.join(SHOTS, "01-start-desktop.png"), fullPage: true, animations: "disabled" });
+    log("start", "guided Start here flow, 4 samples, key status, recorded proof, no embedded keys");
+
+    log("step", "proof tab shows 20 golden cases and 4 groups");
+    await page.locator("#tab-proof").click();
+    await page.locator("#panel-proof").waitFor({ state: "visible" });
     assert((await page.locator(".case-row").count()) === 20, "20 golden case rows");
     assert((await page.locator(".group-row").count()) === 4, "4 group headers");
     const reportLine = await page.locator("#report-line").textContent();
@@ -164,18 +183,17 @@ async function submitPendingTicket(submitKey, description) {
     results.reportName = reportName;
     assert(reportLine.includes("Schema pass:"), "recorded schema summary visible");
     assert(reportLine.includes("HITL routing accuracy:"), "recorded HITL summary visible");
+    const readinessText = await page.locator("#readiness-content").textContent();
+    assert(readinessText.includes("Prod-profile smoke") && readinessText.includes("Scale benchmark"), "readiness cards rendered");
+    assert(readinessText.includes("Overall: pass") && readinessText.includes("1000"), "actual readiness report fields rendered");
     const serviceTag = await page.locator("#ticket-service").evaluate((el) => el.tagName);
     assert(serviceTag === "SELECT", "service name is a dropdown");
     const serviceValues = await page.locator("#ticket-service option").evaluateAll((opts) => opts.map((o) => o.value));
     const expectedServices = ["billing", "cold-storage", "engineering", "facilities", "finance", "hr", "it", "manufacturing", "procurement", "quality"];
     assert(JSON.stringify(serviceValues) === JSON.stringify(expectedServices), "canonical service dropdown options");
     assert((await page.locator("#ticket-service").inputValue()) === "quality", "default service is quality");
-
-    const served = await (await fetch(BASE)).text();
-    assert(!served.includes("__CONSOLE_BOOTSTRAP__"), "bootstrap placeholder replaced");
-    assert(!served.includes(submitKey) && !served.includes(approverToken), "API keys never embedded in served HTML");
-    log("cases", "20 rows, report " + reportName + ", service dropdown, no embedded keys");
-    await page.screenshot({ path: path.join(SHOTS, "01-cases-desktop.png"), fullPage: true, animations: "disabled" });
+    await page.screenshot({ path: path.join(SHOTS, "02-proof-desktop.png"), fullPage: true, animations: "disabled" });
+    log("proof", "20 rows, 4 groups, report " + reportName + ", readiness cards, service dropdown");
 
     log("step", "open recorded case in inspector");
     await page.locator('.case-row[data-case="routine-101"] .case-link').click();
@@ -183,8 +201,9 @@ async function submitPendingTicket(submitKey, description) {
     const recordedText = await page.locator("#inspector").textContent();
     assert(recordedText.includes("routine-101"), "inspector shows case id");
     assert(recordedText.includes("AUTO_APPROVED"), "inspector shows actual route");
+    assert(recordedText.includes("What this route means"), "recorded case explains route significance");
     assert(recordedText.includes("Run this case live"), "live-run button on recorded case");
-    await page.screenshot({ path: path.join(SHOTS, "02-inspector-recorded.png"), fullPage: true, animations: "disabled" });
+    await page.screenshot({ path: path.join(SHOTS, "03-inspector-recorded.png"), fullPage: true, animations: "disabled" });
 
     log("step", "API tester: health + metrics + ten endpoints listed");
     await page.locator("#tab-api").click();
@@ -211,10 +230,11 @@ async function submitPendingTicket(submitKey, description) {
       return /^200 OK/.test(meta.textContent) && body.textContent.includes("triage_duration_seconds");
     }, null, { timeout: 10000 });
     log("api tester", "health 200, metrics 200 with triage metrics");
-    await page.screenshot({ path: path.join(SHOTS, "03-api-tester.png"), fullPage: true, animations: "disabled" });
+    await page.screenshot({ path: path.join(SHOTS, "04-api-tester.png"), fullPage: true, animations: "disabled" });
 
     log("step", "missing key warning is shown once");
-    await page.locator("#tab-cases").click();
+    await page.locator("#tab-start").click();
+    await page.locator("#custom-ticket summary").click();
     await page.locator("#ticket-submit").click();
     await page.locator("#keys-panel").waitFor({ state: "visible" });
     assert(await page.locator("#keys-warn").isVisible(), "keys panel warning visible");
@@ -290,8 +310,11 @@ async function submitPendingTicket(submitKey, description) {
     await page.screenshot({ path: path.join(SHOTS, "05-inspector-pending.png"), fullPage: true, animations: "disabled" });
 
     if (liveSubmit) {
-      log("step", "live submit from composer (waits for worker, up to ~195 s)");
-      await page.locator("#tab-cases").click();
+      log("step", "live submit from Start here composer (waits for worker, up to ~195 s)");
+      await page.locator("#tab-start").click();
+      if (!(await page.locator("#custom-ticket").evaluate((el) => el.open))) {
+        await page.locator("#custom-ticket summary").click();
+      }
       await page.locator('.chip', { hasText: "Freezer temperature excursion" }).click();
       assert((await page.locator("#ticket-service").inputValue()) === "cold-storage", "freezer chip selects cold-storage");
       await page.locator('.chip', { hasText: "Routine calibration request" }).click();
@@ -309,18 +332,40 @@ async function submitPendingTicket(submitKey, description) {
       results.liveStatusText = statusText.trim();
       assert(outcome === "routed",
         "live submit reached routed state (got " + outcome + "): " + statusText.trim());
+      assert((await page.locator("#tab-start").getAttribute("aria-selected")) === "true",
+        "result stays in Start here instead of jumping tabs");
+      const resultCard = page.locator("#run-result .result-card");
+      await resultCard.waitFor({ state: "visible" });
+      const resultText = await resultCard.textContent();
+      assert(resultText.includes("Why this route"), "result explains why the route was chosen");
+      assert(resultText.includes("What happens next"), "result explains what the decision means next");
+      assert(resultText.includes("Evidence used"), "result shows evidence used");
+      assert(resultText.includes("Audit trail"), "result shows audit trail");
+      assert(resultText.includes("RECEIVED → PROCESSING"), "result shows audit events when approver token is saved");
+      assert((await page.locator("#run-result .path li").count()) === 5, "result shows 5-stage decision path");
+      assert((await page.locator("#run-result .gate").count()) === 5, "result shows five gate checks");
+      assert((await page.locator('#run-result [data-action="open-review"]').count()) === 1, "result has an action into Inspect & review");
+      if (expectLiveRoute) {
+        assert(resultText.includes(expectLiveRoute), "result card shows expected route " + expectLiveRoute);
+      }
+      const firstLiveTicketId = (statusText.match(/Ticket ([0-9a-f-]{36}) routed/i) || [])[1] || "";
+      log("live submit", statusText.trim());
+      await page.screenshot({ path: path.join(SHOTS, "06-start-result-live.png"), fullPage: true, animations: "disabled" });
+      await page.locator('#run-result [data-action="open-review"]').click();
       await page.waitForFunction(() => document.getElementById("tab-inspector").getAttribute("aria-selected") === "true");
       const liveText = await page.locator("#inspector").textContent();
       assert(liveText.includes("Decision") && liveText.includes("Audit trail") && liveText.includes("SOP version") && liveText.includes("In scope"),
         "live inspector shows decision, in_scope, SOP version, audit trail");
       assert(liveText.includes("Evidence used"), "live inspector shows evidence used");
+      assert(liveText.includes("TRIAGED → AUTO_APPROVED") || liveText.includes("RECEIVED → PROCESSING"), "live inspector shows audit events");
+      assert(liveText.includes("Why this route"), "live inspector explains why this route");
       if (expectLiveRoute) {
         assert(liveText.includes(expectLiveRoute), "live inspector shows expected route " + expectLiveRoute);
       }
       const liveTicketId = (await page.locator("#inspector .insp-head h2.mono").textContent()).trim();
+      assert(liveTicketId === firstLiveTicketId || !firstLiveTicketId, "opened result ticket matches submitted ticket");
       results.liveTicketId = liveTicketId;
-      log("live submit", statusText.trim());
-      await page.screenshot({ path: path.join(SHOTS, "04-inspector-live.png"), fullPage: true, animations: "disabled" });
+      await page.screenshot({ path: path.join(SHOTS, "07-inspector-live.png"), fullPage: true, animations: "disabled" });
     }
 
     if (approveTicket) {
@@ -397,7 +442,7 @@ async function submitPendingTicket(submitKey, description) {
       assert(exported.audit_events.some((ev) => ev.actor === "approver:" + approverName), "exported audit has approver name");
       results.auditExport = { file: dlName, auditEvents: exported.audit_events.length };
       log("export", dlName + " includes ticket + " + exported.audit_events.length + " audit events");
-      await page.screenshot({ path: path.join(SHOTS, "06-inspector-approved.png"), fullPage: true, animations: "disabled" });
+      await page.screenshot({ path: path.join(SHOTS, "08-inspector-approved.png"), fullPage: true, animations: "disabled" });
     }
 
     if (rejectTicket) {
@@ -536,8 +581,15 @@ async function submitPendingTicket(submitKey, description) {
       page: document.documentElement.scrollWidth > window.innerWidth + 1,
       widths: [document.documentElement.scrollWidth, window.innerWidth]
     }));
-    assert(!overflowCases.page, "no page-level horizontal overflow on mobile cases: " + JSON.stringify(overflowCases.widths));
-    await mobilePage.screenshot({ path: path.join(SHOTS, "07-cases-mobile.png"), fullPage: false, animations: "disabled" });
+    assert(!overflowCases.page, "no page-level horizontal overflow on mobile Start here: " + JSON.stringify(overflowCases.widths));
+    await mobilePage.screenshot({ path: path.join(SHOTS, "09-start-mobile.png"), fullPage: false, animations: "disabled" });
+    await mobilePage.locator("#tab-proof").click();
+    await mobilePage.waitForTimeout(200);
+    const overflowProof = await mobilePage.evaluate(() => ({
+      page: document.documentElement.scrollWidth > window.innerWidth + 1,
+      widths: [document.documentElement.scrollWidth, window.innerWidth]
+    }));
+    assert(!overflowProof.page, "no page-level horizontal overflow on mobile Proof & cases: " + JSON.stringify(overflowProof.widths));
     await mobilePage.locator("#tab-api").click();
     await mobilePage.waitForTimeout(200);
     const overflowApi = await mobilePage.evaluate(() => ({
@@ -545,8 +597,8 @@ async function submitPendingTicket(submitKey, description) {
       widths: [document.documentElement.scrollWidth, window.innerWidth]
     }));
     assert(!overflowApi.page, "no page-level horizontal overflow on mobile API tester: " + JSON.stringify(overflowApi.widths));
-    await mobilePage.screenshot({ path: path.join(SHOTS, "08-api-mobile.png"), fullPage: false, animations: "disabled" });
-    results.mobile = { casesOverflow: overflowCases.page, apiOverflow: overflowApi.page };
+    await mobilePage.screenshot({ path: path.join(SHOTS, "10-api-mobile.png"), fullPage: false, animations: "disabled" });
+    results.mobile = { startOverflow: overflowCases.page, proofOverflow: overflowProof.page, apiOverflow: overflowApi.page };
     await mobile.close();
     log("mobile", "390x844: no page-level horizontal overflow");
 

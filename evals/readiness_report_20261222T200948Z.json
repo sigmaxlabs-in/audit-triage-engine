@@ -1,0 +1,77 @@
+{
+  "generated_at": "2026-12-22T20:09:48.859253Z",
+  "git_sha": "7629f73",
+  "overall_status": "pass",
+  "sections": {
+    "prod_profile": {
+      "status": "pass",
+      "checks": [
+        {
+          "name": "prod_startup_guard",
+          "status": "pass",
+          "detail": "prod startup guard rejects missing OIDC/MFA/signing key and accepts valid config"
+        },
+        {
+          "name": "prod_static_approver_rejected",
+          "status": "pass",
+          "detail": "static approver API key rejected with 401 in prod"
+        },
+        {
+          "name": "dev_test_static_approver_allowed",
+          "status": "pass",
+          "detail": "static approver API key accepted in dev and test"
+        },
+        {
+          "name": "prod_approver_mfa_enforced",
+          "status": "pass",
+          "detail": "approver MFA enforced in prod (unverified rejected 403, verified accepted)"
+        },
+        {
+          "name": "revocation_fails_closed",
+          "status": "pass",
+          "detail": "token revocation fails closed when Redis is unavailable or errors"
+        },
+        {
+          "name": "dockerfile_hardened",
+          "status": "pass",
+          "detail": "Dockerfile runs as non-root without --reload"
+        },
+        {
+          "name": "compose_hardened",
+          "status": "pass",
+          "detail": "docker-compose images pinned and no hardcoded postgres password"
+        },
+        {
+          "name": "alertmanager_hardened",
+          "status": "pass",
+          "detail": "alertmanager has no changeme placeholder"
+        }
+      ],
+      "details": "All 8 prod-profile smoke checks passed."
+    },
+    "scale": {
+      "status": "pass",
+      "docs": 1000,
+      "metrics": {
+        "ingest_seconds": 14.3865,
+        "query_p50_ms": 40.757,
+        "query_p95_ms": 45.524,
+        "recall_at_3": 1.0,
+        "recall_at_10": 1.0,
+        "unrelated_zero_result": true
+      },
+      "thresholds": {
+        "max_ingest_seconds": 300.0,
+        "max_query_p50_ms": 500.0,
+        "max_query_p95_ms": 1000.0,
+        "min_recall_at_3": 0.9,
+        "min_recall_at_10": 0.95,
+        "require_unrelated_zero_result": true,
+        "min_recall_3": 0.95,
+        "min_recall_10": 0.95,
+        "max_p95_ms": 500.0
+      },
+      "details": "all thresholds met. Synthetic local corpus benchmark; extrapolation from this N is not a 10M-document throughput measurement. Labeled queries: 100; unrelated queries: 10; schema: bench_455ab21b75a6 (dropped)."
+    }
+  }
+}

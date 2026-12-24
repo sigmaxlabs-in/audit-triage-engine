@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Mock OIDC server for testing auth_oidc.py without a real IdP."""
 
+import base64
 import json
 import time
 from dataclasses import dataclass
@@ -29,7 +30,12 @@ _PUBLIC_PEM = _public_key.public_bytes(
     format=serialization.PublicFormat.SubjectPublicKeyInfo,
 ).decode()
 
-# JWKS
+def _b64url_int(value: int) -> str:
+    raw = value.to_bytes((value.bit_length() + 7) // 8, "big")
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+# JWKS (standard base64url encoding, as served by a real OIDC provider)
 _JWKS = {
     "keys": [
         {
@@ -37,8 +43,8 @@ _JWKS = {
             "kid": "mock-key-1",
             "use": "sig",
             "alg": "RS256",
-            "n": _public_key.public_numbers().n,
-            "e": _public_key.public_numbers().e,
+            "n": _b64url_int(_public_key.public_numbers().n),
+            "e": _b64url_int(_public_key.public_numbers().e),
         }
     ]
 }

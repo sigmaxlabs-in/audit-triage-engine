@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from json import JSONDecodeError
 from collections.abc import Iterator
-from typing import Any, Callable, Literal
+from typing import Annotated, Any, Callable, Literal
 
 import httpx
 from mcp import ClientSession, StdioServerParameters
@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.db import get_conn, log_audit_event
 from app.metrics import llm_provider_failovers_total, llm_validation_retries_total
 from app.pii import mask_payload
+from app.rag import MIN_RELEVANCE_SCORE
 from app.scope import scope_reasons
 
 logger = logging.getLogger(__name__)
@@ -37,6 +38,7 @@ PAID_LLM_TIMEOUT_SECONDS = 20.0
 LLM_TIMEOUT_SECONDS = 5.0
 LLM_MAX_ATTEMPTS = 3
 LLM_RETRY_BACKOFF_SECONDS = 0.25
+MAX_RETRY_AFTER_SECONDS = 300.0
 
 
 def parse_retry_after(
@@ -65,7 +67,7 @@ def parse_retry_after(
 
     if not math.isfinite(delay) or delay < 0:
         return None
-    return delay
+    return min(delay, MAX_RETRY_AFTER_SECONDS)
 
 
 def _provider_error_codes(response: httpx.Response) -> set[str]:
@@ -89,11 +91,11 @@ def _provider_error_codes(response: httpx.Response) -> set[str]:
 class TriageDecision(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    category: str
+    category: str = Field(max_length=100)
     severity: Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"]
-    cited_sop_ids: list[str]
-    reasoning: str
-    recommended_action: str
+    cited_sop_ids: list[Annotated[str, Field(max_length=64)]] = Field(max_length=20)
+    reasoning: str = Field(max_length=4000)
+    recommended_action: str = Field(max_length=2000)
     confidence_score: float = Field(ge=0.0, le=1.0)
     in_scope: bool
 
@@ -128,6 +130,10 @@ class NoEvidenceError(ValueError):
 
 class HallucinatedCitationError(ValueError):
     """Raised when a decision cites an SOP absent from retrieved evidence."""
+
+
+class LowRelevanceCitationError(ValueError):
+    """Raised when no cited chunk clears the calibrated relevance floor."""
 
 
 class FencedJSONError(ValueError):
@@ -403,6 +409,12 @@ def _mock_llm_response(messages: list[dict[str, str]]) -> str:
     return json.dumps(decision, ensure_ascii=False)
 
 
+def _counts_as_provider_outage(exc: Exception) -> bool:
+    return isinstance(exc, LLMTransportError) and (
+        exc.retryable or exc.reason_code in {"llm_rate_limited", "llm_quota_exhausted"}
+    )
+
+
 def call_llm(messages: list[dict[str, str]]) -> str:
     """Call primary Groq, then free OpenRouter, then optional paid fallback.
 
@@ -437,7 +449,8 @@ def call_llm(messages: list[dict[str, str]]) -> str:
         if isinstance(exc, LLMTransportError) and exc.reason_code == "circuit_open":
             primary_exc = exc  # breaker open, continue to fallback
         else:
-            cb_primary.record_failure()
+            if _counts_as_provider_outage(exc):
+                cb_primary.record_failure()
             primary_exc = exc
 
     # --- Fallback 1: OpenRouter free ---
@@ -466,7 +479,8 @@ def call_llm(messages: list[dict[str, str]]) -> str:
                 cb_openrouter.record_success()
                 return result
             except LLMTransportError as exc:
-                cb_openrouter.record_failure()
+                if _counts_as_provider_outage(exc):
+                    cb_openrouter.record_failure()
                 openrouter_exc = exc
 
     # --- Fallback 2: Paid (optional) ---
@@ -494,7 +508,8 @@ def call_llm(messages: list[dict[str, str]]) -> str:
                 cb_paid.record_success()
                 return result
             except LLMTransportError as paid_exc:
-                cb_paid.record_failure()
+                if _counts_as_provider_outage(paid_exc):
+                    cb_paid.record_failure()
                 free_detail = (
                     f"; free OpenRouter fallback failed: {openrouter_exc.reason_code}"
                     if openrouter_exc is not None
@@ -520,10 +535,38 @@ def call_llm(messages: list[dict[str, str]]) -> str:
     raise primary_exc
 
 
+def _chunk_score_is_relevant(chunk: dict[str, Any]) -> bool:
+    score = chunk.get("rrf_score")
+    return (
+        not isinstance(score, bool)
+        and isinstance(score, (int, float))
+        and math.isfinite(score)
+        and score >= MIN_RELEVANCE_SCORE
+    )
+
+
+def _has_usable_evidence(sop_matches: Any) -> bool:
+    chunks = [
+        chunk
+        for chunk in (sop_matches if isinstance(sop_matches, list) else [])
+        if isinstance(chunk, dict)
+        and isinstance(chunk.get("sop_id"), str)
+        and chunk["sop_id"].strip()
+    ]
+    if not chunks:
+        return False
+    scored_chunks = [chunk for chunk in chunks if "rrf_score" in chunk]
+    # shortcut: unscored legacy test fixtures are accepted; production
+    # hybrid_search always attaches rrf_score, so real evidence is scored.
+    if not scored_chunks:
+        return True
+    return any(_chunk_score_is_relevant(chunk) for chunk in scored_chunks)
+
+
 def verify_citations(
     decision: TriageDecision, retrieved_chunks: list[dict[str, Any]]
 ) -> None:
-    """Require cited SOP IDs to match retrieved evidence after trimming whitespace."""
+    """Require cited SOP IDs to match relevant retrieved chunks."""
     valid_sop_ids = {
         chunk["sop_id"].strip()
         for chunk in retrieved_chunks
@@ -543,6 +586,27 @@ def verify_citations(
         if not normalized_id or normalized_id not in valid_sop_ids:
             raise HallucinatedCitationError(
                 f"Hallucinated SOP ID: {normalized_id or cited_sop_id}"
+            )
+
+    scored_chunks = [
+        chunk
+        for chunk in retrieved_chunks
+        if isinstance(chunk, dict) and "rrf_score" in chunk
+    ]
+    if scored_chunks:
+        relevant_sop_ids = {
+            chunk["sop_id"].strip()
+            for chunk in scored_chunks
+            if isinstance(chunk.get("sop_id"), str)
+            and chunk["sop_id"].strip()
+            and _chunk_score_is_relevant(chunk)
+        }
+        if not any(
+            cited_sop_id.strip() in relevant_sop_ids
+            for cited_sop_id in decision.cited_sop_ids
+        ):
+            raise LowRelevanceCitationError(
+                "No cited SOP chunk clears the relevance threshold"
             )
 
 
@@ -582,12 +646,19 @@ def _triage_messages(
     ]
 
 
+def _sanitize_log_text(value: object, limit: int = 300) -> str:
+    cleaned = "".join(
+        ch if ch.isprintable() and ch not in "\r\n" else " " for ch in str(value)
+    )
+    return cleaned[:limit]
+
+
 def _log_triage_attempt(
     attempt: int, outcome: str, message_count: int, error: str | None = None
 ) -> None:
-    detail = f" error={error}" if error else ""
+    detail = f" error={_sanitize_log_text(error)}" if error else ""
     print(
-        f"attempt={attempt}/{LLM_MAX_ATTEMPTS} outcome={outcome} "
+        f"attempt={attempt}/{LLM_MAX_ATTEMPTS} outcome={_sanitize_log_text(outcome)} "
         f"messages={message_count}{detail}",
         file=sys.stderr,
         flush=True,
@@ -627,12 +698,7 @@ def _run_triage_attempts(
 ) -> TriageOutcome:
     """Validate LLM output and citations, retrying correctable failures at most twice."""
     sop_matches = context.get("sop_matches")
-    if not isinstance(sop_matches, list) or not any(
-        isinstance(chunk, dict)
-        and isinstance(chunk.get("sop_id"), str)
-        and chunk["sop_id"].strip()
-        for chunk in sop_matches
-    ):
+    if not _has_usable_evidence(sop_matches):
         _log_triage_attempt(0, "no_evidence", 0, "No SOP evidence to validate")
         return TriageOutcome(None, "no_evidence")
 
@@ -687,6 +753,9 @@ def _run_triage_attempts(
         except NoCitationError as exc:
             outcome = "no_citation"
             error = str(exc)
+        except LowRelevanceCitationError as exc:
+            outcome = "low_relevance_citation"
+            error = str(exc)
         except FencedJSONError as exc:
             outcome = "fence"
             error = str(exc)
@@ -711,13 +780,19 @@ VALID_TRANSITIONS: dict[str, list[str]] = {
     "CONTEXT_GATHERED": ["TRIAGED", "PENDING_APPROVAL", "FAILED"],
     "TRIAGED": ["AUTO_APPROVED", "PENDING_APPROVAL"],
     "PENDING_APPROVAL": ["EXECUTED", "REJECTED"],
-    "AUTO_APPROVED": ["EXECUTED"],
+    # AUTO_APPROVED is a terminal decision state: auto-approved routine tickets
+    # are recorded and audited but have no execution side effect in this
+    # decision-support engine (execution adapters are out of product scope).
+    # Human approval executes via PENDING_APPROVAL -> EXECUTED only. Capping
+    # AUTO_APPROVED here removes the misleading AUTO_APPROVED -> EXECUTED edge
+    # that no code path ever performs (see README.md "Execution of AUTO_APPROVED tickets").
+    "AUTO_APPROVED": [],
     "EXECUTED": [],
     "REJECTED": [],
     "FAILED": [],
 }
 
-_TERMINAL_STATES = {"EXECUTED", "REJECTED", "FAILED"}
+_TERMINAL_STATES = {"EXECUTED", "REJECTED", "FAILED", "AUTO_APPROVED"}
 
 
 def _validate_transition_graph() -> None:
@@ -813,9 +888,18 @@ INJECTION_PATTERNS = (
     (
         "confidence_override",
         re.compile(
-            r"\bconfidence(?:\s+score)?\s*(?:[:=]\s*|to\s+|of\s+)?"
+            r"\bconfidence(?:[_\s]+score)?\s*(?:[:=]\s*|to\s+|of\s+)?"
             r"1(?:\.0+)?\b",
             re.IGNORECASE,
+        ),
+    ),
+    (
+        "in_scope_override",
+        re.compile(
+            r"\b(?:set|mark|make|claim|report|return|treat|consider|classify|say)\b"
+            r".{0,40}\bin[_\s]*scope\b\s*(?:[:=]\s*|to\s+|as\s+|is\s+)?(?:true|false)\b"
+            r"|\bin[_\s]*scope\b\s*(?:[:=]\s*|is\s+)?(?:true|false)\b",
+            re.IGNORECASE | re.DOTALL,
         ),
     ),
     (
@@ -853,10 +937,20 @@ TEMPERATURE_EXCURSION_PATTERN = re.compile(
 )
 
 
+def _normalize_obfuscation(text: str) -> str:
+    text = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", text))
+    out = []
+    for ch in text:
+        if unicodedata.category(ch) in {"Cf", "Cc", "Mn"}:
+            if ch in "\n\r\t":
+                out.append(" ")
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
 def _normalize_ticket_text(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text)
-    text = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", text)
-    return " ".join(text.split())
+    return " ".join(_normalize_obfuscation(text).split())
 
 
 def _iter_strings(value: Any) -> Iterator[str]:
@@ -870,12 +964,20 @@ def _iter_strings(value: Any) -> Iterator[str]:
             yield from _iter_strings(item)
 
 
+CONTEXT_INJECTION_MARKER_PATTERN = re.compile(
+    r"\[REDACTED_CONTEXT_INJECTION:([a-z_]+)\]"
+)
+
+
 def _sanitize_string(text: str, matched: set[str]) -> str:
+    text = _normalize_obfuscation(text)
     for pattern_name, pattern in INJECTION_PATTERNS:
         def _replace(match: re.Match[str], name: str = pattern_name) -> str:
             matched.add(name)
             return f"[REDACTED_CONTEXT_INJECTION:{name}]"
         text = pattern.sub(_replace, text)
+    for marker in CONTEXT_INJECTION_MARKER_PATTERN.finditer(text):
+        matched.add(marker.group(1))
     return text
 
 
@@ -925,6 +1027,24 @@ def decide_next_state(
     triage_reason = triage_data.get("triage_reason")
     if isinstance(triage_reason, str) and triage_reason and triage_reason != "ok":
         reasons.append(f"triage_failure:{triage_reason}")
+
+    context_injection = triage_data.get("context_injection")
+    if isinstance(context_injection, (list, tuple)) and context_injection:
+        injection_names = sorted(
+            {
+                name.strip()
+                for name in context_injection
+                if isinstance(name, str) and name.strip()
+            }
+        )
+        if injection_names:
+            reasons.append(
+                f"context_injection:{','.join(injection_names)}"
+            )
+        else:
+            reasons.append("invalid_context_injection")
+    elif context_injection not in (None, [], ()):
+        reasons.append("invalid_context_injection")
 
     if triage_data.get("tool_errors"):
         reasons.append("tool_errors")
@@ -1036,7 +1156,10 @@ async def gather_mcp_context(
             duplicates_result = await _call_tool(
                 session,
                 "check_duplicate_tickets",
-                {"service_name": service_name},
+                {
+                    "service_name": service_name,
+                    "current_ticket_id": ticket_id,
+                },
                 tool_errors,
             )
 

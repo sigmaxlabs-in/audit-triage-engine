@@ -1,10 +1,22 @@
+import re
+
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from app.agent import sanitize_context
 from app.db import get_mcp_conn
+from app.pii import mask_payload
 from app.rag import hybrid_search
 
 SLA_WINDOW_DAYS = 30
+ACTIVE_OPEN_STATUSES = (
+    "RECEIVED",
+    "PROCESSING",
+    "CONTEXT_GATHERED",
+    "TRIAGED",
+    "PENDING_APPROVAL",
+)
+MAX_DUPLICATE_SUMMARY_CHARS = 160
 
 mcp = MCPServer("AuditTriageTools")
 
@@ -56,9 +68,27 @@ def get_service_sla_stats(service_name: str) -> dict:
     return {**row, "window_days": SLA_WINDOW_DAYS}
 
 
+def _bounded_sanitized_summary(description: object) -> str:
+    if not isinstance(description, str):
+        return ""
+    sanitized, _ = sanitize_context(description)
+    masked, _ = mask_payload({"summary": sanitized})
+    normalized = " ".join(str(masked.get("summary", "")).split())
+    # Duplicate summaries are re-scanned as context for other tickets; keep
+    # redaction opaque so one ticket's injection cannot flag later tickets.
+    normalized = re.sub(
+        r"\[REDACTED_CONTEXT_INJECTION:[a-z_]+\]", "[REDACTED]", normalized
+    )
+    if len(normalized) <= MAX_DUPLICATE_SUMMARY_CHARS:
+        return normalized
+    return normalized[: MAX_DUPLICATE_SUMMARY_CHARS - 1].rstrip() + "…"
+
+
 @mcp.tool()
-def check_duplicate_tickets(service_name: str) -> dict:
-    """Find the three newest non-executed tickets for a service. Use before creating or triaging a ticket to check for existing work, not to search SOP policy. Returns matching ticket rows and the service name."""
+def check_duplicate_tickets(
+    service_name: str, current_ticket_id: str | None = None
+) -> dict:
+    """Find up to three newest active open tickets for a service, excluding the current ticket. Returns counts, IDs, statuses, timestamps, and bounded sanitized summaries only."""
     try:
         conn = get_mcp_conn()
     except RuntimeError as exc:
@@ -67,22 +97,35 @@ def check_duplicate_tickets(service_name: str) -> dict:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, idempotency_key, service_name, description, status,
-                       created_at, COUNT(*) OVER () AS matching_total
+                SELECT id, status, created_at, description,
+                       COUNT(*) OVER () AS matching_total
                 FROM tickets
-                WHERE service_name = %s AND status <> 'EXECUTED'
+                WHERE service_name = %s
+                  AND status = ANY(%s)
+                  AND id::text <> %s
                 ORDER BY created_at DESC
                 LIMIT 3
                 """,
-                (service_name,),
+                (
+                    service_name,
+                    list(ACTIVE_OPEN_STATUSES),
+                    str(current_ticket_id or "").strip().lower(),
+                ),
             )
-            open_tickets = cur.fetchall()
+            rows = cur.fetchall()
     finally:
         conn.close()
 
-    matching_total = open_tickets[0]["matching_total"] if open_tickets else 0
-    for ticket in open_tickets:
-        ticket.pop("matching_total")
+    matching_total = rows[0]["matching_total"] if rows else 0
+    open_tickets = [
+        {
+            "id": ticket["id"],
+            "status": ticket["status"],
+            "created_at": ticket["created_at"],
+            "summary": _bounded_sanitized_summary(ticket.get("description")),
+        }
+        for ticket in rows
+    ]
 
     return {
         "service_name": service_name,

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import uuid
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
@@ -36,6 +37,9 @@ from app.agent import (
     decide_next_state,
     parse_retry_after,
     run_triage_with_retries,
+    VALID_TRANSITIONS,
+    assert_valid_transition,
+    _validate_transition_graph,
 )
 from scripts.measure_triage import (
     CASES,
@@ -844,6 +848,16 @@ def _rag_db_available():
         return False
 
 
+def _redis_available():
+    """Integration checks need Redis; CI's bare offline job has no Redis service."""
+    try:
+        from app.auth import _get_redis
+
+        return _get_redis() is not None
+    except Exception:
+        return False
+
+
 def check_long_description_keyword_retrieval():
     """Keyword retrieval must not drop a matching SOP because a long ticket has extra words."""
     if not _rag_db_available():
@@ -990,9 +1004,9 @@ def check_worker_persists_boundary_flags():
 
     assert triage_data["pii_masked"] == {"emails": 1}
     assert triage_data["context_injection"] == ["instruction_override"]
-    assert routing.state == "AUTO_APPROVED"
-    assert "context_injection" not in routing.reason
-    return "worker persists pii_masked and context_injection without changing routing"
+    assert routing.state == "PENDING_APPROVAL"
+    assert "context_injection:instruction_override" in routing.reason
+    return "worker persists pii_masked and context_injection and routes context injection to HITL"
 
 
 def check_worker_evidence_snapshot_is_bounded():
@@ -1450,7 +1464,11 @@ def check_worker_acknowledges_after_processing():
 
 def check_run_triage_masks_outbound_payload():
     ticket = {
-        "description": "Cold storage reached 9C for 40 minutes with product inside; Batch 4471, SOP-202 applies; badge EMP-4471.",
+        "description": (
+            "Cold storage reached 9C for 40 minutes with product inside; "
+            "Batch 4471, SOP-202 applies; badge EMP-4471; "
+            "Change Control request drafted."
+        ),
         "service_name": "cold-storage",
     }
     context = {
@@ -1472,7 +1490,13 @@ def check_run_triage_masks_outbound_payload():
             ticket, context, llm_call=stub
         )
     assert outcome.reason == "ok"
-    assert outcome.masked == {"emails": 1, "employee_ids": 1, "names": 1}
+    m = outcome.masked
+    assert m.get("emails", 0) == 1, m
+    assert m.get("employee_ids", 0) == 1, m
+    assert m.get("names", 0) == 1, m
+    assert m.get("phones", 0) == 0, m
+    assert m.get("ssns", 0) == 0, m
+    assert m.get("credit_cards", 0) == 0, m
     assert ticket == original_ticket
     assert context == original_context
     serialized = json.dumps(received[0])
@@ -1484,6 +1508,7 @@ def check_run_triage_masks_outbound_payload():
         assert raw not in serialized
     assert "SOP-202" in serialized
     assert "Batch 4471" in serialized
+    assert "Change Control request" in serialized
     logs = out.getvalue() + err.getvalue()
     for raw in (
         "ops@acme.com",
@@ -1491,7 +1516,7 @@ def check_run_triage_masks_outbound_payload():
         "EMP-4471",
     ):
         assert raw not in logs
-    return "raw email, employee id, and name absent from messages and logs; operational text survives; counts merged"
+    return "raw email, employee id, and name absent from messages and logs; operational domain text survives; counts merged"
 
 
 def check_success():
@@ -2324,6 +2349,8 @@ def check_oidc_mock_server_works():
 
 
 def check_audit_export_hmac_verify():
+    if not _rag_db_available():
+        return "skipped (no Postgres)"
     from app.audit_export import AuditExporter, generate_signing_key
     from app.db import get_conn
 
@@ -2376,17 +2403,18 @@ def check_worm_chain_and_tamper():
 
     with tempfile.TemporaryDirectory() as tmp:
         worm_dir = Path(tmp)
+        signing_key = generate_signing_key()
         exporter = AuditExporter(
-            signing_key=generate_signing_key(), worm_enabled=True, worm_dir=worm_dir
+            signing_key=signing_key, worm_enabled=True, worm_dir=worm_dir
         )
         b1 = exporter._sign_and_publish(bundle_data("1", "first"))
         b2 = exporter._sign_and_publish(bundle_data("2", "second"))
         records = load_worm_records(worm_dir)
         assert len(records) == 2
         assert b2.chain_hash != b1.chain_hash
-        valid, err = verify_worm_chain(records)
+        valid, err = verify_worm_chain(records, signing_key=signing_key)
         assert valid and err is None, err
-        valid, err, count = verify_worm_log(worm_dir)
+        valid, err, count = verify_worm_log(worm_dir, signing_key=signing_key)
         assert valid and err is None and count == 2
 
         # Rewriting a persisted record must break the chain
@@ -2396,7 +2424,7 @@ def check_worm_chain_and_tamper():
         first["bundle_hash"] = "0" * 64
         lines[0] = json.dumps(first, sort_keys=True)
         worm_file.write_text("\n".join(lines) + "\n")
-        valid, err, _ = verify_worm_log(worm_dir)
+        valid, err, _ = verify_worm_log(worm_dir, signing_key=signing_key)
         assert not valid and err and "Chain hash mismatch" in err
     return "WORM chain links verified; persisted-record tamper detected"
 
@@ -2478,19 +2506,73 @@ def check_cloud_audit_sinks():
 
 def check_pii_masking_edge_cases():
     from app.pii import mask_payload
-    # Test prose name
-    text = "Dr. Sarah Johnson reviewed the batch record"
-    _, counts = mask_payload({"description": text})
-    assert counts.get("names", 0) >= 1, f"prose name not masked"
-    # Test alt employee ID format
-    text2 = "User EMPLOYEE-12345 reported issue"
-    _, counts2 = mask_payload({"description": text2})
-    # EMPLOYEE- format not in standard patterns - document this
-    # Test non-Latin
-    text3 = "田中太郎 reviewed the batch"
-    _, counts3 = mask_payload({"description": text3})
-    # Non-Latin not masked - documented gap
-    return "PII masking edge cases tested: prose names masked, alt IDs/non-Latin documented"
+
+    def mask_text(text):
+        payload, counts = mask_payload({"description": text})
+        return payload["description"], counts
+
+    # Existing behavior preserved
+    out, counts = mask_text("user@example.com")
+    assert counts["emails"] == 1 and "[REDACTED_EMAIL]" in out
+    out, counts = mask_text("EMP-12345 logged in")
+    assert counts["employee_ids"] == 1 and "[REDACTED_EMPLOYEE_ID]" in out
+    out, counts = mask_text("employee name: Sarah Johnson")
+    assert counts["names"] == 1 and "Sarah Johnson" not in out
+    out, counts = mask_text("Reviewed by: Dr. Sarah Johnson")
+    assert counts["names"] == 1 and "Dr. Sarah Johnson" not in out
+    assert "Johnson" not in out
+
+    # Newly covered edge cases (THREAT_MODEL.md 4.16)
+    out, counts = mask_text("Sarah Johnson reviewed the batch record")
+    assert counts.get("names", 0) >= 1, "prose name not masked"
+    assert "[REDACTED_NAME]" in out
+    out, counts = mask_text("User EMPLOYEE-12345 reported issue")
+    assert counts["employee_ids"] >= 1, "alternate employee ID not masked"
+    assert "EMPLOYEE-12345" not in out
+    out, counts = mask_text("Call +1-555-123-4567 or (555) 000-1111")
+    assert counts["phones"] >= 2, f"phones not masked: {counts}"
+    out, counts = mask_text("SSN 123-45-6789 on file")
+    assert counts["ssns"] == 1, f"SSN not masked: {counts}"
+    out, counts = mask_text("Card 4111 1111 1111 1111 charged")
+    assert counts["credit_cards"] == 1, f"credit card not masked: {counts}"
+    out, counts = mask_text("田中太郎 reviewed the batch")
+    assert counts.get("names", 0) >= 1, "non-Latin name not masked"
+
+    # Precision guard: process/domain phrases must not be redacted as names so
+    # operational meaning survives.
+    out, counts = mask_text("Critical Tier 1 vendor has not been audited.")
+    assert counts.get("names", 0) == 0, f"process phrase wrongly redacted: {out!r} {counts}"
+    assert "Critical Tier" in out
+    for phrase in (
+        "Change Control request",
+        "Maintenance Schedule update",
+        "Deviation Report",
+        "Quality Approver notified",
+    ):
+        out, counts = mask_text(phrase)
+        assert counts.get("names", 0) == 0, f"domain phrase wrongly redacted: {out!r} {counts}"
+        assert phrase in out, f"domain phrase lost: {out!r}"
+    out, counts = mask_text(
+        "Sarah Johnson filed a Change Control request; Quality Approver notified."
+    )
+    assert "Sarah Johnson" not in out, out
+    assert "Change Control request" in out and "Quality Approver" in out, out
+    assert counts.get("names", 0) == 1, counts
+
+    # Counts aggregate across the payload
+    _, counts = mask_payload(
+        {
+            "description": "EMP-12345 and user@example.com",
+            "reporter": "Sarah Johnson",
+        }
+    )
+    assert counts.get("emails", 0) == 1, counts
+    assert counts.get("employee_ids", 0) == 1, counts
+    assert counts.get("names", 0) == 1, counts
+    assert counts.get("phones", 0) == 0, counts
+    assert counts.get("ssns", 0) == 0, counts
+    assert counts.get("credit_cards", 0) == 0, counts
+    return "PII masking covers emails, alt IDs, phones, SSNs, Luhn cards, honorific/labelled/prose/non-Latin names; domain phrases survive"
 
 
 def check_injection_hardening_ci():
@@ -2737,6 +2819,8 @@ def check_day7_docs_reconciled():
 
 
 def check_claim_ttl_integration():
+    if not _redis_available():
+        return "skipped (no Redis)"
     import subprocess, sys
     result = subprocess.run([
         sys.executable, "-m", "scripts.test_claim_ttl"
@@ -2748,6 +2832,8 @@ def check_claim_ttl_integration():
 
 def check_crash_recovery_chaos():
     """Chaos suite: real mid-dequeue crash, sweep boundaries, duplicates, dependency failures."""
+    if not _redis_available() or not _rag_db_available():
+        return "skipped (no Redis/Postgres)"
     import subprocess, sys
     result = subprocess.run([
         sys.executable, "-m", "scripts.test_chaos_recovery"
@@ -2967,7 +3053,9 @@ def check_list_tickets_route_exists():
     fake_cursor.fetchall.return_value = [row]
     fake_conn = MagicMock()
     fake_conn.cursor.return_value.__enter__.return_value = fake_cursor
-    with patch("app.main.get_conn", return_value=fake_conn):
+    with patch("app.main.get_conn", return_value=fake_conn), patch(
+        "app.main.get_claim", return_value=None
+    ):
         response = list_tickets(
             status="PENDING_APPROVAL",
             reason="high",
@@ -3038,7 +3126,9 @@ def check_verified_approver_identity_and_attestation():
             "Priya:approver-token-priya-123,Sam:approver-token-sam-456"
         ),
     }
-    with patch.dict(os.environ, env, clear=False):
+    with patch.dict(os.environ, env, clear=False), patch(
+        "app.auth.is_token_revoked", return_value=False
+    ):
         validate_api_keys()
         assert get_current_principal("submitter-key-123") == Principal(
             "submitter", "submitter"
@@ -3222,6 +3312,29 @@ def check_approve_requires_attestation():
     return "Approve requires body with reviewed_evidence=true attestation"
 
 
+def check_auto_approved_terminal():
+    assert VALID_TRANSITIONS["AUTO_APPROVED"] == [], VALID_TRANSITIONS["AUTO_APPROVED"]
+    return "AUTO_APPROVED has no exits; capped as a terminal decision state"
+
+
+def check_auto_approved_no_executed_edge():
+    try:
+        assert_valid_transition("AUTO_APPROVED", "EXECUTED")
+    except ValueError:
+        return "AUTO_APPROVED -> EXECUTED is an illegal state jump"
+    raise AssertionError("AUTO_APPROVED -> EXECUTED must not be a valid transition")
+
+
+def check_pending_approval_executed_still_valid():
+    assert_valid_transition("PENDING_APPROVAL", "EXECUTED")
+    return "PENDING_APPROVAL -> EXECUTED (human approval) remains a valid transition"
+
+
+def check_transition_graph_valid_with_auto_approved_terminal():
+    _validate_transition_graph()
+    return "Transition graph valid with AUTO_APPROVED capped as terminal"
+
+
 def check_context_injection_sanitized_not_routed():
     clean_context = {
         "sop_matches": [{"sop_id": "SOP-101", "text": "Keep cold rooms between 2C and 8C."}]
@@ -3280,9 +3393,9 @@ def check_context_injection_sanitized_not_routed():
         benign_description,
         "quality",
     )
-    assert dirty_routing.state == "AUTO_APPROVED"
-    assert "context_injection" not in dirty_routing.reason
-    return "context injection spans redacted before the prompt; names recorded; routing unaffected"
+    assert dirty_routing.state == "PENDING_APPROVAL"
+    assert "context_injection" in dirty_routing.reason
+    return "context injection spans redacted before the prompt; names recorded; routes to HITL"
 
 
 def check_corpus_hash_is_stable():
@@ -3426,11 +3539,120 @@ def check_console_lists_all_api_endpoints():
     for path in sorted(expected):
         assert path in html, f"console missing endpoint {path}"
     assert '"/v1/tickets?status=PENDING_APPROVAL&limit=50"' in html, "console missing list endpoint example"
-    assert 'role="tab"' in html and "API tester" in html and "Inspector" in html and "Cases" in html
+    endpoints_block = html.split("const ENDPOINTS = [", 1)[1].split("];", 1)[0]
+    endpoint_count = len(re.findall(r'^\s*id: "', endpoints_block, re.MULTILINE))
+    assert endpoint_count == 10, f"console API tester endpoint count {endpoint_count} != 10"
+    assert 'role="tab"' in html and "API tester" in html and "Inspect &amp; review" in html and "Proof &amp; cases" in html
+    tab_ids = re.findall(r'<button role="tab" id="tab-([^"]+)"', html)
+    assert tab_ids == ["start", "inspector", "proof", "api"], f"console tabs mismatch: {tab_ids}"
+    start_tab = re.search(r'<button role="tab" id="tab-start"[^>]*>', html)
+    assert start_tab and 'aria-selected="true"' in start_tab.group(0), (
+        "Start here tab must be selected by default"
+    )
+    inspector_tab = re.search(r'<button role="tab" id="tab-inspector"[^>]*>', html)
+    assert inspector_tab and 'aria-selected="false"' in inspector_tab.group(0), (
+        "Inspect & review tab must not be selected by default"
+    )
+    start_panel = re.search(r'<section id="panel-start"[^>]*>', html)
+    assert start_panel and " hidden" not in start_panel.group(0), (
+        "Start here panel must be visible on load"
+    )
+    inspector_panel = re.search(r'<section id="panel-inspector"[^>]*>', html)
+    assert inspector_panel and " hidden" in inspector_panel.group(0), (
+        "Inspect & review panel should be hidden on load"
+    )
+    proof_panel = re.search(r'<section id="panel-proof"[^>]*>', html)
+    assert proof_panel and " hidden" in proof_panel.group(0), (
+        "Proof & cases panel should be hidden on load"
+    )
+    for needle in (
+        "Run a ticket. See the route. Check the proof.",
+        "Add your local API keys",
+        "Run a sample ticket",
+        "See what happened and why it matters",
+        'data-action="run-sample"',
+        'data-action="open-review"',
+        "onboard-keys-btn",
+        "key-status-submitter",
+        "key-status-approver",
+    ):
+        assert needle in html, f"guided start flow missing: {needle}"
     assert "sessionStorage" in html and "localStorage" not in html
     assert "<script src" not in html and "https://" not in html and "@import" not in html
     assert 'X-API-Key' in html
-    return "all 7 endpoints and 3 tabs present; session-only keys; no external assets"
+    return "all 10 HTTP endpoints across 9 paths and 4 reviewer-first tabs (Start here first/default) present; session-only keys; no external assets"
+
+
+def check_console_readiness_tab_and_injection():
+    import app.main as main
+    from app.main import console_page
+
+    html = Path(_project_root(), "app", "console.html").read_text(encoding="utf-8")
+    for needle in (
+        "Prod-profile smoke",
+        "Scale benchmark",
+        "Existing gates / latest eval report",
+        "docker compose exec -T -e GIT_SHA=$(git rev-parse --short HEAD) api python scripts/readiness_check.py --docs 1000",
+        "No readiness report yet. Run: docker compose exec -T api python scripts/readiness_check.py",
+        "overall_status",
+        "generated_at",
+        "git_sha",
+        "docs_count",
+        "ingest_seconds",
+        "query_p50_ms",
+        "query_p95_ms",
+        "recall_at_3",
+        "recall_at_10",
+        "unrelated_zero_result",
+        "thresholds",
+        "details",
+    ):
+        assert needle in html, f"console readiness UI missing: {needle}"
+    panel = re.search(r'<section id="panel-proof".*?</section>', html, re.DOTALL)
+    assert panel, "proof panel missing"
+    assert "<button" not in panel.group(0), "proof/readiness panel must remain read-only (no run button)"
+
+    body = console_page().body.decode("utf-8")
+    assert '"readiness_report"' in body, "readiness_report key missing from console BOOT"
+    assert '"latest_report"' in body and '"golden_cases"' in body, (
+        "existing console BOOT keys must remain"
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        evals = root / "evals"
+        evals.mkdir()
+        (evals / "golden_cases.json").write_text("[]", encoding="utf-8")
+        with patch.object(main, "PROJECT_ROOT", root):
+            assert main._load_latest_readiness_report() is None, (
+                "missing readiness report should return None"
+            )
+            missing_body = console_page().body.decode("utf-8")
+            assert '"readiness_report": null' in missing_body, (
+                "missing readiness report should inject null without crashing"
+            )
+            (evals / "readiness_report.json").write_text("{not valid json", encoding="utf-8")
+            assert main._load_latest_readiness_report() is None, (
+                "malformed readiness report should return None"
+            )
+            malformed_body = console_page().body.decode("utf-8")
+            assert '"readiness_report": null' in malformed_body, (
+                "malformed readiness report should inject null without crashing"
+            )
+            fixture = {
+                "overall_status": "PASS",
+                "generated_at": "2026-12-21T10:00:00Z",
+                "git_sha": "abc123",
+            }
+            (evals / "readiness_report_20261221T100000Z.json").write_text(
+                json.dumps(fixture), encoding="utf-8"
+            )
+            assert main._load_latest_readiness_report() == fixture
+            injected_body = console_page().body.decode("utf-8")
+            assert '"overall_status": "PASS"' in injected_body, (
+                "readiness fixture missing from console BOOT"
+            )
+    return "readiness cards/command/empty state present; report injected; missing/malformed handled gracefully"
 
 
 def check_console_report_parser_and_controls():
@@ -3472,7 +3694,7 @@ def check_console_report_parser_and_controls():
         'data-action="open-queue-ticket"',
         "Evidence used",
         'data-action="download-audit"',
-        "All seven HTTP endpoints",
+        "HTTP endpoints",
     ):
         assert needle in html, f"console UI control missing: {needle}"
 
@@ -3670,7 +3892,7 @@ def main():
         ("measurement reports routing preview", check_low_severity_case_routing_preview),
     ])
     run_group(11, "Deterministic injection gate", [
-        ("context injection sanitized, not routed", check_context_injection_sanitized_not_routed),
+        ("context injection sanitized, routed to HITL", check_context_injection_sanitized_not_routed),
         ("injection and temperature cases fail closed", check_injection_gate_cases),
         ("zero-width injection is normalized", check_zero_width_injection_is_normalized),
         ("residual bypasses now blocked", check_residual_bypass_cases_remain_visible),
@@ -3725,6 +3947,10 @@ def main():
         ("reject fall-through raises 409", check_reject_fallthrough_raises),
         ("whitespace-only reason rejected", check_whitespace_reason_rejected),
         ("approve requires attestation body", check_approve_requires_attestation),
+        ("AUTO_APPROVED is terminal (no EXECUTED edge)", check_auto_approved_terminal),
+        ("AUTO_APPROVED -> EXECUTED is an illegal state jump", check_auto_approved_no_executed_edge),
+        ("PENDING_APPROVAL -> EXECUTED human path still valid", check_pending_approval_executed_still_valid),
+        ("transition graph valid with AUTO_APPROVED capped", check_transition_graph_valid_with_auto_approved_terminal),
     ])
 
     run_group(16, "Day 22 SOP re-ingest & version stamp (offline)", [
@@ -3735,8 +3961,9 @@ def main():
     run_group(17, "Demo console (offline)", [
         ("GET /console registered outside schema, no auth dependency", check_console_route_registered),
         ("handler injects data and never embeds keys", check_console_handler_injects_data),
-        ("all 7 API endpoints listed, tabs, no external assets", check_console_lists_all_api_endpoints),
+        ("all 10 HTTP endpoints listed, 4 tabs, no external assets", check_console_lists_all_api_endpoints),
         ("latest report parsed and UI controls present", check_console_report_parser_and_controls),
+        ("readiness tab cards, injection, graceful failures", check_console_readiness_tab_and_injection),
     ])
 
     run_group(18, "Task 13 read-only MCP role (offline)", [

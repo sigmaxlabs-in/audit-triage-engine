@@ -6,7 +6,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import redis
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -14,11 +14,12 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
-from app.auth import get_current_role, require_approver, validate_api_keys, Principal
+from app.auth import validate_api_keys, Principal
 from app.auth_oidc import (
     get_current_principal_hybrid,
-    require_approver_hybrid,
-    require_mfa,
+    get_current_role,
+    require_approver,
+    validate_production_auth,
 )
 from app.audit_export import AuditExportResponse, export_audit_endpoint
 from app.agent import VALID_TRANSITIONS
@@ -26,6 +27,7 @@ from app.db import get_conn, init_db, log_audit_event
 from app.heartbeat import worker_heartbeat_status
 from app.queue import (
     claim_ticket,
+    clear_claim,
     release_claim,
     get_claim,
     extend_claim,
@@ -69,6 +71,7 @@ _REPORT_SUMMARY_MARKERS = (
     "Injection block:",
     "HITL routing accuracy:",
     "Citation recall:",
+    "False auto-approvals:",
     "Latency p50:",
 )
 
@@ -111,6 +114,26 @@ def _load_latest_eval_report():
     return {"name": path.name, "cases": cases, "summary": summary}
 
 
+def _load_latest_readiness_report():
+    evals_dir = PROJECT_ROOT / "evals"
+    reports = sorted(
+        evals_dir.glob("readiness_report_*.json"),
+        key=lambda p: p.name,
+        reverse=True,
+    )
+    if not reports:
+        fallback = evals_dir / "readiness_report.json"
+        if not fallback.is_file():
+            return None
+        reports = [fallback]
+
+    try:
+        data = json.loads(reports[0].read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def enqueue_ticket(ticket_id: str):
     """Queue a ticket ID without waiting for the background worker to process it."""
     redis_client.lpush("triage_queue", ticket_id)
@@ -119,6 +142,7 @@ def enqueue_ticket(ticket_id: str):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     try:
+        validate_production_auth()
         validate_api_keys()
         for attempt in range(5):
             try:
@@ -149,8 +173,8 @@ async def correlation_id_middleware(request: Request, call_next):
 class TicketCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    service_name: str = Field(min_length=2)
-    description: str = Field(min_length=10)
+    service_name: str = Field(min_length=2, max_length=100)
+    description: str = Field(min_length=10, max_length=4000)
 
 
 @app.get("/health")
@@ -205,6 +229,7 @@ def console_page():
     data = {
         "golden_cases": json.loads(cases_path.read_text(encoding="utf-8")),
         "latest_report": _load_latest_eval_report(),
+        "readiness_report": _load_latest_readiness_report(),
     }
     payload = json.dumps(data).replace("</", "<\\/")
     return HTMLResponse(template.replace("__CONSOLE_BOOTSTRAP__", payload))
@@ -214,8 +239,10 @@ def console_page():
 def create_ticket(
     payload: TicketCreate,
     response: Response,
-    idempotency_key: str = Header(..., alias="Idempotency-Key"),
-    role: str = Depends(get_current_role),
+    idempotency_key: str = Header(
+        ..., alias="Idempotency-Key", min_length=1, max_length=128
+    ),
+    principal: Principal = Depends(get_current_principal_hybrid),
 ):
     ticket_id = uuid.uuid4()
     conn = get_conn()
@@ -280,8 +307,12 @@ def create_ticket(
             ticket_id,
             None,
             "RECEIVED",
-            role,
-            {"service": payload.service_name},
+            principal.actor_id,
+            {
+                "service": payload.service_name,
+                "requester": principal.actor_id,
+                "role": principal.role,
+            },
         )
         conn.commit()
         enqueue_ticket(str(ticket_id))
@@ -298,7 +329,9 @@ class ApproveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     note: str | None = Field(default=None, max_length=2000)
     reviewed_evidence: Literal[True]
-    reviewed_citations: list[str] = Field(default_factory=list, max_length=20)
+    reviewed_citations: list[Annotated[str, Field(max_length=64)]] = Field(
+        default_factory=list, max_length=20
+    )
 
 
 class RejectRequest(BaseModel):
@@ -417,6 +450,16 @@ def list_tickets(
     }
 
 
+def _redact_triage_result_for_non_approver(ticket_payload: dict) -> None:
+    triage = ticket_payload.get("triage_result")
+    if isinstance(triage, dict):
+        ticket_payload["triage_result"] = {
+            key: value
+            for key, value in triage.items()
+            if key not in {"reasoning", "recommended_action"}
+        }
+
+
 @app.get("/v1/tickets/{ticket_id}")
 def get_ticket(
     ticket_id: uuid.UUID,
@@ -467,7 +510,34 @@ def get_ticket(
 
     ticket_payload = dict(ticket)
     ticket_payload["claim"] = claim_info
+    if _role != "approver":
+        ticket_payload.pop("description", None)
+        ticket_payload.pop("idempotency_key", None)
+        _redact_triage_result_for_non_approver(ticket_payload)
+        audit_events = []
     return {"ticket": ticket_payload, "audit_events": audit_events}
+
+
+def _ensure_not_requester(conn, ticket_id: uuid.UUID, actor_id: str) -> None:
+    """Block the recorded requester from reviewing their own ticket."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT COALESCE(details->>'requester', actor) AS requester
+            FROM audit_events
+            WHERE ticket_id = %s AND to_state = 'RECEIVED'
+            ORDER BY seq ASC
+            LIMIT 1
+            """,
+            (ticket_id,),
+        )
+        row = cur.fetchone()
+    requester = row.get("requester") if row else None
+    if requester and requester == actor_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Requester cannot approve or reject their own ticket",
+        )
 
 
 @app.post("/v1/tickets/{ticket_id}/approve")
@@ -475,10 +545,10 @@ def approve_ticket(
     ticket_id: uuid.UUID,
     payload: ApproveRequest,
     actor_id: str = Depends(require_approver),
-    _mfa: Principal = Depends(require_mfa),
 ):
     conn = get_conn()
     try:
+        _ensure_not_requester(conn, ticket_id, actor_id)
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -522,6 +592,10 @@ def approve_ticket(
             details,
         )
         conn.commit()
+        try:
+            clear_claim(redis_client, str(ticket_id))
+        except Exception:
+            logger.warning("Could not clear claim for ticket %s", ticket_id)
     except HTTPException:
         conn.rollback()
         raise
@@ -539,10 +613,10 @@ def reject_ticket(
     ticket_id: uuid.UUID,
     payload: RejectRequest,
     actor_id: str = Depends(require_approver),
-    _mfa: Principal = Depends(require_mfa),
 ):
     conn = get_conn()
     try:
+        _ensure_not_requester(conn, ticket_id, actor_id)
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -577,6 +651,10 @@ def reject_ticket(
             {"reason": payload.reason, "actor_id": actor_id},
         )
         conn.commit()
+        try:
+            clear_claim(redis_client, str(ticket_id))
+        except Exception:
+            logger.warning("Could not clear claim for ticket %s", ticket_id)
     except HTTPException:
         conn.rollback()
         raise

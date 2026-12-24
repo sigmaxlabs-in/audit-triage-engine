@@ -1,43 +1,60 @@
+x-app-build: &app-build
+  context: .
+  additional_contexts:
+    docs: ./docs
+    evals: ./evals
+    tests: ./tests
+
 services:
   db:
     image: pgvector/pgvector:pg16
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: triage
+      # Local/CI defaults keep .env.ci working; production must supply its own
+      # credentials (e.g. via a secrets manager or an untracked env file).
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-triage}
     volumes:
       - pgdata:/var/lib/postgresql/data
 
   redis:
     image: redis:7-alpine
+    environment:
+      # Auth is enabled whenever REDIS_PASSWORD is set; mirror it in REDIS_URL.
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    command: ["sh", "-c", 'exec redis-server --appendonly yes $${REDIS_PASSWORD:+--requirepass "$${REDIS_PASSWORD}"}']
+    volumes:
+      - redisdata:/data
 
   api:
-    build: .
+    build: *app-build
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     env_file:
       - .env
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
+    configs:
+      # Read-only CI env fixture used by offline checks; not loaded by the app.
+      - source: ci_env
+        target: /app/.env.ci
     volumes:
-      - .:/app
       - fastembed_cache:/tmp/fastembed_cache
     depends_on:
       - db
       - redis
 
   worker:
-    build: .
+    build: *app-build
     restart: unless-stopped
     ports:
-      - "9100:9100"
+      - "127.0.0.1:9100:9100"
     env_file:
       - .env
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:
-      - .:/app
       - fastembed_cache:/tmp/fastembed_cache
     depends_on:
       - db
@@ -45,9 +62,9 @@ services:
     command: ["python", "-m", "workers.triage_worker"]
 
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.17.0
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./prometheus_alerts.yml:/etc/prometheus/prometheus_alerts.yml:ro
@@ -56,9 +73,9 @@ services:
       - worker
 
   alertmanager:
-    image: prom/alertmanager:latest
+    image: prom/alertmanager:v0.35.1
     ports:
-      - "9093:9093"
+      - "127.0.0.1:9093:9093"
     volumes:
       - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
     command:
@@ -66,6 +83,11 @@ services:
       - '--storage.path=/alertmanager'
     restart: unless-stopped
 
+configs:
+  ci_env:
+    file: .env.ci
+
 volumes:
   pgdata:
+  redisdata:
   fastembed_cache:

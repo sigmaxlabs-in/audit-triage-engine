@@ -118,6 +118,11 @@ def release_claim(
     return result == 1
 
 
+def clear_claim(redis_client: redis.Redis, ticket_id: str) -> None:
+    """Remove claim/SLA keys once a ticket reaches a terminal state."""
+    redis_client.delete(_claim_key(ticket_id), _sla_key(ticket_id))
+
+
 def get_claim(redis_client: redis.Redis, ticket_id: str) -> Optional[ClaimInfo]:
     """Get current claim info for a ticket, or None if not claimed."""
     key = _claim_key(ticket_id)

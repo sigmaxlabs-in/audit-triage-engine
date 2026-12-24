@@ -229,6 +229,9 @@ def test_dependency_failures_surface():
     from app.main import create_ticket
     from app.queue import claim_ticket
     from app.db import get_conn
+    from app.auth import Principal
+
+    submitter = Principal("submitter", "chaos-test")
 
     r = get_chaos_redis()
     _clean_queues(r)
@@ -239,7 +242,7 @@ def test_dependency_failures_surface():
     # Redis down during enqueue: error surfaces, but committed ticket is not lost
     with patch("app.main.enqueue_ticket", side_effect=redis.exceptions.ConnectionError("redis down")):
         try:
-            create_ticket(payload, response, idempotency_key=idem, role="submitter")
+            create_ticket(payload, response, idempotency_key=idem, principal=submitter)
             raise AssertionError("intake silently succeeded with Redis down")
         except redis.exceptions.ConnectionError:
             pass
@@ -263,7 +266,7 @@ def test_dependency_failures_surface():
     # DB down during intake: error surfaces (no silent success)
     with patch("app.main.get_conn", side_effect=psycopg.OperationalError("db down")):
         try:
-            create_ticket(payload, response, idempotency_key=idem + "-db", role="submitter")
+            create_ticket(payload, response, idempotency_key=idem + "-db", principal=submitter)
             raise AssertionError("intake silently succeeded with DB down")
         except psycopg.OperationalError:
             pass

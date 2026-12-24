@@ -1,7 +1,9 @@
+import hashlib
 import os
 import secrets
+import sys
 import redis
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Optional
 
 from fastapi import Depends, Header, HTTPException
@@ -9,11 +11,25 @@ from fastapi import Depends, Header, HTTPException
 
 MIN_APPROVER_TOKEN_LENGTH = 16
 
-# Token rotation: when APPROVER_TOKEN_VERSION changes, all existing tokens are invalidated.
-APPROVER_TOKEN_VERSION = os.getenv("APPROVER_TOKEN_VERSION", "").strip()
-
-# Redis key for revoked approver tokens (token rotation / emergency revocation)
+# Redis key for revoked approver tokens (hashed token digests)
 REVOKED_TOKENS_KEY = "auth:revoked_approver_tokens"
+
+
+def _token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _effective_env() -> str:
+    env = os.getenv("ENV", "dev").strip().lower()
+    oidc_mod = sys.modules.get("app.auth_oidc")
+    module_env = str(getattr(oidc_mod, "ENV", "")).strip().lower()
+    if env == "prod" or module_env == "prod":
+        return "prod"
+    return env or module_env or "dev"
+
+
+def _static_approvers_allowed() -> bool:
+    return _effective_env() in {"dev", "test"}
 
 
 def _get_redis() -> Optional[redis.Redis]:
@@ -29,23 +45,27 @@ def _get_redis() -> Optional[redis.Redis]:
 
 
 def is_token_revoked(token: str) -> bool:
-    """Check if an approver token has been revoked (emergency revocation / rotation)."""
+    """Check if an approver token has been revoked. Fail closed on Redis errors."""
     r = _get_redis()
     if r is None:
-        return False
+        return True
     try:
-        return bool(r.sismember(REVOKED_TOKENS_KEY, token))
+        # Check digest first, then raw token for revocations stored before hashing.
+        return bool(
+            r.sismember(REVOKED_TOKENS_KEY, _token_digest(token))
+            or r.sismember(REVOKED_TOKENS_KEY, token)
+        )
     except Exception:
-        return False
+        return True
 
 
 def revoke_approver_token(token: str) -> bool:
-    """Revoke an approver token (add to revocation list). Returns True on success."""
+    """Revoke an approver token (store its digest). Returns True on success."""
     r = _get_redis()
     if r is None:
         return False
     try:
-        r.sadd(REVOKED_TOKENS_KEY, token)
+        r.sadd(REVOKED_TOKENS_KEY, _token_digest(token))
         return True
     except Exception:
         return False
@@ -90,10 +110,11 @@ def parse_approver_tokens(raw: str | None) -> dict[str, str]:
 def validate_api_keys() -> None:
     submitter_key = os.getenv("SUBMITTER_API_KEY")
     approvers = parse_approver_tokens(os.getenv("APPROVER_TOKENS"))
+    static_approvers_allowed = _static_approvers_allowed()
 
-    if not submitter_key:
+    if not submitter_key and static_approvers_allowed:
         raise RuntimeError("SUBMITTER_API_KEY must be configured")
-    if not approvers:
+    if not approvers and static_approvers_allowed:
         raise RuntimeError(
             "APPROVER_TOKENS must configure at least one Name:token approver"
         )
@@ -101,7 +122,7 @@ def validate_api_keys() -> None:
     tokens = list(approvers.values())
     if len(set(tokens)) != len(tokens):
         raise RuntimeError("Approver tokens in APPROVER_TOKENS must be distinct")
-    if any(
+    if submitter_key and any(
         secrets.compare_digest(submitter_key.encode(), token.encode())
         for token in tokens
     ):
@@ -111,7 +132,7 @@ def validate_api_keys() -> None:
 def get_current_principal(
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> Principal:
-    if not x_api_key:
+    if not isinstance(x_api_key, str) or not x_api_key:
         raise HTTPException(
             status_code=401,
             detail="Invalid or missing X-API-Key",
@@ -136,6 +157,12 @@ def get_current_principal(
             matched_name = name
             break
     if matched_name is not None:
+        if not _static_approvers_allowed():
+            raise HTTPException(
+                status_code=401,
+                detail="Static API-key approver authentication is disabled in production",
+                headers={"WWW-Authenticate": "X-API-Key"},
+            )
         if is_token_revoked(x_api_key):
             raise HTTPException(
                 status_code=401,
