@@ -1,3 +1,5 @@
+import re
+
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -72,6 +74,11 @@ def _bounded_sanitized_summary(description: object) -> str:
     sanitized, _ = sanitize_context(description)
     masked, _ = mask_payload({"summary": sanitized})
     normalized = " ".join(str(masked.get("summary", "")).split())
+    # Duplicate summaries are re-scanned as context for other tickets; keep
+    # redaction opaque so one ticket's injection cannot flag later tickets.
+    normalized = re.sub(
+        r"\[REDACTED_CONTEXT_INJECTION:[a-z_]+\]", "[REDACTED]", normalized
+    )
     if len(normalized) <= MAX_DUPLICATE_SUMMARY_CHARS:
         return normalized
     return normalized[: MAX_DUPLICATE_SUMMARY_CHARS - 1].rstrip() + "…"

@@ -15,6 +15,7 @@ from redis.retry import Retry
 from redis.backoff import ExponentialBackoff
 
 from app.agent import (
+    MAX_RETRY_AFTER_SECONDS,
     RoutingOutcome,
     TriageOutcome,
     decide_next_state,
@@ -440,6 +441,7 @@ def recover_stale_tickets(
                     or retry_after < 0
                 ):
                     retry_after = RATE_LIMIT_FALLBACK_SECONDS
+                retry_after = min(retry_after, MAX_RETRY_AFTER_SECONDS)
                 retry_at_epoch = last_activity.timestamp() + retry_after
             if retry_at_epoch > current_time.timestamp():
                 continue
@@ -558,10 +560,11 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
                 )
                 return
 
-            delay_seconds = (
+            delay_seconds = min(
                 outcome.retry_after_seconds
                 if outcome.retry_after_seconds is not None
-                else RATE_LIMIT_FALLBACK_SECONDS
+                else RATE_LIMIT_FALLBACK_SECONDS,
+                MAX_RETRY_AFTER_SECONDS,
             )
             retry_at_epoch = time.time() + delay_seconds
             triage_data["rate_limit_deferrals"] = deferral_count + 1

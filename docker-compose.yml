@@ -22,7 +22,9 @@ services:
     environment:
       # Auth is enabled whenever REDIS_PASSWORD is set; mirror it in REDIS_URL.
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
-    command: ["sh", "-c", 'exec redis-server $${REDIS_PASSWORD:+--requirepass "$${REDIS_PASSWORD}"}']
+    command: ["sh", "-c", 'exec redis-server --appendonly yes $${REDIS_PASSWORD:+--requirepass "$${REDIS_PASSWORD}"}']
+    volumes:
+      - redisdata:/data
 
   api:
     build: *app-build
@@ -87,4 +89,5 @@ configs:
 
 volumes:
   pgdata:
+  redisdata:
   fastembed_cache:

@@ -8,7 +8,7 @@ from typing import Optional
 from fastapi import Depends, HTTPException, Header
 from jose import jwt, JWTError
 
-from app.auth import Principal, get_current_principal
+from app.auth import Principal, get_current_principal, is_token_revoked
 
 
 # Configuration (set via environment variables)
@@ -97,12 +97,16 @@ class OIDCValidator:
         self._jwks_cache = None
         self._jwks_fetched_at = 0
 
-    async def get_jwks(self):
+    async def get_jwks(self, force_refresh: bool = False):
         """Fetch and cache JWKS from the configured URL."""
         import time
         import httpx
 
-        if self._jwks_cache and time.time() - self._jwks_fetched_at < 3600:
+        if (
+            not force_refresh
+            and self._jwks_cache
+            and time.time() - self._jwks_fetched_at < 300
+        ):
             return self._jwks_cache
 
         jwks_url = _setting("OIDC_JWKS_URL", OIDC_JWKS_URL)
@@ -128,10 +132,13 @@ class OIDCValidator:
             if not jwks:
                 return None
 
-            # Find matching key
+            # Find matching key, refreshing once for a rotated key id.
             header = jwt.get_unverified_header(token)
             kid = header.get("kid")
             key = next((k for k in jwks.get("keys", []) if k.get("kid") == kid), None)
+            if not key:
+                jwks = await self.get_jwks(force_refresh=True)
+                key = next((k for k in jwks.get("keys", []) if k.get("kid") == kid), None)
             if not key:
                 return None
 
@@ -142,6 +149,12 @@ class OIDCValidator:
                 algorithms=["RS256"],
                 audience=audience,
                 issuer=issuer,
+                options={
+                    "require_aud": True,
+                    "require_exp": True,
+                    "require_iss": True,
+                    "require_sub": True,
+                },
             )
 
             raw_roles = claims.get("roles", claims.get("groups", []))
@@ -234,12 +247,19 @@ async def get_current_principal_hybrid(
                 detail="Invalid or missing OIDC token",
                 headers={"WWW-Authenticate": "Bearer"},
             )
+        if is_token_revoked(token):
+            raise HTTPException(
+                status_code=401,
+                detail="Token has been revoked",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
         role = "approver" if "approver" in (claims.roles or []) else "submitter"
-        return Principal(
+        principal = Principal(
             role,
             claims.sub,
             mfa_verified=bool(claims.mfa_verified),
         )
+        return require_mfa(principal)
 
     return get_current_principal(api_key)
 
@@ -247,7 +267,7 @@ async def get_current_principal_hybrid(
 def get_current_role(
     principal: Principal = Depends(get_current_principal_hybrid),
 ) -> str:
-    return principal.role
+    return require_mfa(principal).role
 
 
 def require_approver(

@@ -6,7 +6,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import redis
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -27,6 +27,7 @@ from app.db import get_conn, init_db, log_audit_event
 from app.heartbeat import worker_heartbeat_status
 from app.queue import (
     claim_ticket,
+    clear_claim,
     release_claim,
     get_claim,
     extend_claim,
@@ -172,8 +173,8 @@ async def correlation_id_middleware(request: Request, call_next):
 class TicketCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    service_name: str = Field(min_length=2)
-    description: str = Field(min_length=10)
+    service_name: str = Field(min_length=2, max_length=100)
+    description: str = Field(min_length=10, max_length=4000)
 
 
 @app.get("/health")
@@ -238,7 +239,9 @@ def console_page():
 def create_ticket(
     payload: TicketCreate,
     response: Response,
-    idempotency_key: str = Header(..., alias="Idempotency-Key"),
+    idempotency_key: str = Header(
+        ..., alias="Idempotency-Key", min_length=1, max_length=128
+    ),
     principal: Principal = Depends(get_current_principal_hybrid),
 ):
     ticket_id = uuid.uuid4()
@@ -326,7 +329,9 @@ class ApproveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     note: str | None = Field(default=None, max_length=2000)
     reviewed_evidence: Literal[True]
-    reviewed_citations: list[str] = Field(default_factory=list, max_length=20)
+    reviewed_citations: list[Annotated[str, Field(max_length=64)]] = Field(
+        default_factory=list, max_length=20
+    )
 
 
 class RejectRequest(BaseModel):
@@ -576,6 +581,10 @@ def approve_ticket(
             details,
         )
         conn.commit()
+        try:
+            clear_claim(redis_client, str(ticket_id))
+        except Exception:
+            logger.warning("Could not clear claim for ticket %s", ticket_id)
     except HTTPException:
         conn.rollback()
         raise
@@ -631,6 +640,10 @@ def reject_ticket(
             {"reason": payload.reason, "actor_id": actor_id},
         )
         conn.commit()
+        try:
+            clear_claim(redis_client, str(ticket_id))
+        except Exception:
+            logger.warning("Could not clear claim for ticket %s", ticket_id)
     except HTTPException:
         conn.rollback()
         raise

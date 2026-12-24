@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from typing import Any
 
 
@@ -101,7 +102,20 @@ def _add(counts: dict[str, int], key: str, n: int) -> None:
         counts[key] = counts.get(key, 0) + n
 
 
+def _normalize_for_masking(text: str) -> str:
+    text = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", text))
+    out = []
+    for ch in text:
+        if unicodedata.category(ch) in {"Cf", "Cc", "Mn"}:
+            if ch in "\n\r\t":
+                out.append(" ")
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
 def _mask_text(text: str, counts: dict[str, int]) -> str:
+    text = _normalize_for_masking(text)
     text, email_count = EMAIL_PATTERN.subn("[REDACTED_EMAIL]", text)
     _add(counts, "emails", email_count)
 

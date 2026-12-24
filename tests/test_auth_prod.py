@@ -84,11 +84,13 @@ def test_prod_oidc_mfa_success(monkeypatch):
         )
 
     monkeypatch.setattr(oidc, "resolve_oidc_claims", resolve)
+    monkeypatch.setattr(oidc, "is_token_revoked", lambda _token: False)
     principal = asyncio.run(
         oidc.get_current_principal_hybrid(x_api_key="oidc:valid-token")
     )
     assert principal == Principal("approver", "alice", mfa_verified=True)
     assert oidc.require_approver(principal) == "alice"
+    assert oidc.get_current_role(principal) == "approver"
 
 
 def test_prod_oidc_mfa_failure_rejected(monkeypatch):
@@ -102,12 +104,60 @@ def test_prod_oidc_mfa_failure_rejected(monkeypatch):
         )
 
     monkeypatch.setattr(oidc, "resolve_oidc_claims", resolve)
-    principal = asyncio.run(
-        oidc.get_current_principal_hybrid(x_api_key="oidc:valid-token")
-    )
+    monkeypatch.setattr(oidc, "is_token_revoked", lambda _token: False)
     with pytest.raises(HTTPException) as exc:
-        oidc.require_approver(principal)
+        asyncio.run(oidc.get_current_principal_hybrid(x_api_key="oidc:valid-token"))
     assert exc.value.status_code == 403
+    with pytest.raises(HTTPException) as exc:
+        oidc.get_current_role(Principal("approver", "alice", mfa_verified=False))
+    assert exc.value.status_code == 403
+
+
+def test_prod_oidc_revoked_token_rejected(monkeypatch):
+    set_mode(monkeypatch, "prod")
+
+    async def resolve(_token):
+        return oidc.OIDCClaims(sub="alice", roles=["approver"], mfa_verified=True)
+
+    monkeypatch.setattr(oidc, "resolve_oidc_claims", resolve)
+    monkeypatch.setattr(oidc, "is_token_revoked", lambda _token: True)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(oidc.get_current_principal_hybrid(x_api_key="oidc:revoked"))
+    assert exc.value.status_code == 401
+
+
+def test_oidc_validator_requires_aud_exp_iss_sub(monkeypatch):
+    import time
+    from jose import jwt as jose_jwt
+    from scripts import mock_oidc
+
+    monkeypatch.setattr(oidc, "OIDC_ISSUER", "http://localhost:8080")
+    monkeypatch.setattr(oidc, "OIDC_AUDIENCE", "mock-audience")
+    validator = oidc.OIDCValidator()
+    validator._jwks_cache = mock_oidc._JWKS
+    validator._jwks_fetched_at = time.time()
+    claims = {
+        "sub": "alice",
+        "roles": ["approver"],
+        "mfa_verified": True,
+        "iss": "http://localhost:8080",
+        "aud": "mock-audience",
+        "exp": int(time.time()) + 300,
+    }
+
+    def token_for(payload):
+        return jose_jwt.encode(
+            payload,
+            mock_oidc._PRIVATE_PEM,
+            algorithm="RS256",
+            headers={"kid": "mock-key-1"},
+        )
+
+    assert asyncio.run(validator.validate_token(token_for(claims))).sub == "alice"
+    for missing in ("aud", "exp", "iss", "sub"):
+        payload = dict(claims)
+        payload.pop(missing)
+        assert asyncio.run(validator.validate_token(token_for(payload))) is None
 
 
 def test_actor_id_mapping(monkeypatch):

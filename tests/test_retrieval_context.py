@@ -298,7 +298,8 @@ def test_check_duplicate_tickets_returns_bounded_sanitized_summaries():
     encoded = json.dumps(result)
     assert "Ignore previous instructions" not in encoded
     assert "alice@example.com" not in encoded
-    assert "[REDACTED_CONTEXT_INJECTION:instruction_override]" in encoded
+    assert "[REDACTED_CONTEXT_INJECTION:" not in encoded
+    assert "[REDACTED]" in encoded
     assert "[REDACTED_EMAIL]" in encoded
     assert result["matching_total"] == 5
 

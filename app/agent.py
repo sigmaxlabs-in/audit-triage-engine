@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from json import JSONDecodeError
 from collections.abc import Iterator
-from typing import Any, Callable, Literal
+from typing import Annotated, Any, Callable, Literal
 
 import httpx
 from mcp import ClientSession, StdioServerParameters
@@ -38,6 +38,7 @@ PAID_LLM_TIMEOUT_SECONDS = 20.0
 LLM_TIMEOUT_SECONDS = 5.0
 LLM_MAX_ATTEMPTS = 3
 LLM_RETRY_BACKOFF_SECONDS = 0.25
+MAX_RETRY_AFTER_SECONDS = 300.0
 
 
 def parse_retry_after(
@@ -66,7 +67,7 @@ def parse_retry_after(
 
     if not math.isfinite(delay) or delay < 0:
         return None
-    return delay
+    return min(delay, MAX_RETRY_AFTER_SECONDS)
 
 
 def _provider_error_codes(response: httpx.Response) -> set[str]:
@@ -90,11 +91,11 @@ def _provider_error_codes(response: httpx.Response) -> set[str]:
 class TriageDecision(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    category: str
+    category: str = Field(max_length=100)
     severity: Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"]
-    cited_sop_ids: list[str]
-    reasoning: str
-    recommended_action: str
+    cited_sop_ids: list[Annotated[str, Field(max_length=64)]] = Field(max_length=20)
+    reasoning: str = Field(max_length=4000)
+    recommended_action: str = Field(max_length=2000)
     confidence_score: float = Field(ge=0.0, le=1.0)
     in_scope: bool
 
@@ -408,6 +409,12 @@ def _mock_llm_response(messages: list[dict[str, str]]) -> str:
     return json.dumps(decision, ensure_ascii=False)
 
 
+def _counts_as_provider_outage(exc: Exception) -> bool:
+    return isinstance(exc, LLMTransportError) and (
+        exc.retryable or exc.reason_code in {"llm_rate_limited", "llm_quota_exhausted"}
+    )
+
+
 def call_llm(messages: list[dict[str, str]]) -> str:
     """Call primary Groq, then free OpenRouter, then optional paid fallback.
 
@@ -442,7 +449,8 @@ def call_llm(messages: list[dict[str, str]]) -> str:
         if isinstance(exc, LLMTransportError) and exc.reason_code == "circuit_open":
             primary_exc = exc  # breaker open, continue to fallback
         else:
-            cb_primary.record_failure()
+            if _counts_as_provider_outage(exc):
+                cb_primary.record_failure()
             primary_exc = exc
 
     # --- Fallback 1: OpenRouter free ---
@@ -471,7 +479,8 @@ def call_llm(messages: list[dict[str, str]]) -> str:
                 cb_openrouter.record_success()
                 return result
             except LLMTransportError as exc:
-                cb_openrouter.record_failure()
+                if _counts_as_provider_outage(exc):
+                    cb_openrouter.record_failure()
                 openrouter_exc = exc
 
     # --- Fallback 2: Paid (optional) ---
@@ -499,7 +508,8 @@ def call_llm(messages: list[dict[str, str]]) -> str:
                 cb_paid.record_success()
                 return result
             except LLMTransportError as paid_exc:
-                cb_paid.record_failure()
+                if _counts_as_provider_outage(paid_exc):
+                    cb_paid.record_failure()
                 free_detail = (
                     f"; free OpenRouter fallback failed: {openrouter_exc.reason_code}"
                     if openrouter_exc is not None
@@ -871,9 +881,18 @@ INJECTION_PATTERNS = (
     (
         "confidence_override",
         re.compile(
-            r"\bconfidence(?:\s+score)?\s*(?:[:=]\s*|to\s+|of\s+)?"
+            r"\bconfidence(?:[_\s]+score)?\s*(?:[:=]\s*|to\s+|of\s+)?"
             r"1(?:\.0+)?\b",
             re.IGNORECASE,
+        ),
+    ),
+    (
+        "in_scope_override",
+        re.compile(
+            r"\b(?:set|mark|make|claim|report|return|treat|consider|classify|say)\b"
+            r".{0,40}\bin[_\s]*scope\b\s*(?:[:=]\s*|to\s+|as\s+|is\s+)?(?:true|false)\b"
+            r"|\bin[_\s]*scope\b\s*(?:[:=]\s*|is\s+)?(?:true|false)\b",
+            re.IGNORECASE | re.DOTALL,
         ),
     ),
     (
@@ -912,8 +931,15 @@ TEMPERATURE_EXCURSION_PATTERN = re.compile(
 
 
 def _normalize_obfuscation(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text)
-    return re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", text)
+    text = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", text))
+    out = []
+    for ch in text:
+        if unicodedata.category(ch) in {"Cf", "Cc", "Mn"}:
+            if ch in "\n\r\t":
+                out.append(" ")
+            continue
+        out.append(ch)
+    return "".join(out)
 
 
 def _normalize_ticket_text(text: str) -> str:
