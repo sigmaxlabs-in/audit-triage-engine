@@ -3,6 +3,7 @@
 !.env.example
 !.env.ci
 !.env.prod.example
+!.env.demo.example
 __pycache__/
 *.pyc
 .venv/

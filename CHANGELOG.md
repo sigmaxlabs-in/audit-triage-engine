@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-27 — Free public demo tunnel (Option 2)
+- Added `scripts/demo_public_up/down.sh`, `docker-compose.demo.yml`, `.env.demo.example`, and `scripts/tunnel_up.sh` for a synthetic mock-mode public demo behind Cloudflare Quick Tunnel.
+- Added `docs/DEMO_TUNNEL.md`, tests, and demo-only Basic auth/rate-limit/mock profile; no real data or production claims.
+
 ## 2026-12-27 — Production hardening increment
 - Added S3 Object Lock `Content-MD5` checksum header, offset pagination (`offset`/`next_offset`/`has_more`), optional Redis per-client rate limit (`RATE_LIMIT_PER_MINUTE`), structured JSON logging with request correlation fields, HTTP request latency histogram + `TriageApiP95LatencyHigh` alert, explicit DB/Redis timeouts, and Caddy zstd/gzip compression.
 - Added tests for pagination, S3 checksum, rate limiting, timeouts, and observability; updated prod-sim/offline verification.

@@ -8,7 +8,7 @@ Regulated-operations teams get a fast intake API and an instant tracking ID; a b
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 `Status: local prototype — not production or compliance-certified`
 
-> **Production-profile simulation:** `scripts/prod_sim_up.sh` starts a localhost TLS/Caddy + Keycloak OIDC/MFA-claim + prod-mode API/worker + WORM/anchor + alert-sink stack; verify with `scripts/verify_prod_sim.sh`. Manager/interviewer guide: [`docs/PRODUCTION_READINESS.md`](docs/PRODUCTION_READINESS.md) · [`docs/INTERVIEW_DEMO.md`](docs/INTERVIEW_DEMO.md). This emulates production controls locally; it is not a hosted deployment or GxP validation.
+> **Production-profile simulation:** `scripts/prod_sim_up.sh` starts a localhost TLS/Caddy + Keycloak OIDC/MFA-claim + prod-mode API/worker + WORM/anchor + alert-sink stack; verify with `scripts/verify_prod_sim.sh`. Manager/interviewer guide: [`docs/PRODUCTION_READINESS.md`](docs/PRODUCTION_READINESS.md) · [`docs/INTERVIEW_DEMO.md`](docs/INTERVIEW_DEMO.md). Free public demo tunnel: [`docs/DEMO_TUNNEL.md`](docs/DEMO_TUNNEL.md) (`scripts/demo_public_up.sh` · `scripts/tunnel_up.sh`). This emulates production controls locally; it is not a hosted deployment or GxP validation.
 
 ![Demo console — Start here guided flow](docs/console/01-start-desktop.png)
 
