@@ -1,6 +1,8 @@
 """Tests for audit export signing and WORM chain integrity."""
 
+import base64
 import copy
+import hashlib
 import json
 import multiprocessing
 import os
@@ -120,6 +122,41 @@ def test_worm_log_detects_chain_and_signature_tampering(tmp_path):
     deleted = copy.deepcopy(records[1:])
     valid, error = verify_worm_chain(deleted, signing_key=signing_key)
     assert not valid and "Chain hash mismatch" in error
+
+
+def test_s3_upload_sends_object_lock_checksum_header(monkeypatch):
+    sink = audit_export.S3AuditSink(
+        bucket="audit-bucket",
+        access_key="AKIA_TEST",
+        secret_key="secret",
+    )
+    bundle = audit_export.AuditBundle(
+        ticket_id="t1",
+        ticket={},
+        audit_events=[],
+        exported_at=1700000000.0,
+        exported_by="auditor",
+        signature="sig",
+        chain_hash="chain",
+    )
+    payload = b'{"ticket_id": "t1"}'
+    captured = {}
+
+    class Resp:
+        status_code = 200
+        text = ""
+
+    def put(url, content, headers, timeout):
+        captured.update(url=url, content=content, headers=headers, timeout=timeout)
+        return Resp()
+
+    monkeypatch.setattr(audit_export.httpx, "put", put)
+    sink.upload(bundle, payload)
+
+    expected = base64.b64encode(
+        hashlib.md5(payload, usedforsecurity=False).digest()
+    ).decode()
+    assert captured["headers"]["Content-MD5"] == expected
 
 
 def test_legacy_bundle_signature_still_verifies():

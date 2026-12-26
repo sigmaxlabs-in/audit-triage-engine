@@ -12,6 +12,13 @@ triage_duration_seconds = Histogram(
     buckets=[0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 15.0, 20.0],
 )
 
+http_request_duration_seconds = Histogram(
+    "http_request_duration_seconds",
+    "HTTP request duration in seconds",
+    ["method", "route", "status"],
+    buckets=[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0],
+)
+
 llm_validation_retries_total = Counter(
     "llm_validation_retries_total",
     "Total LLM self-correction retries during triage validation",

@@ -6,12 +6,28 @@ import json
 from psycopg.rows import dict_row
 
 
+def _db_connect_timeout() -> int:
+    try:
+        value = int(os.getenv("DB_CONNECT_TIMEOUT_SECONDS", "5").strip() or "5")
+        return value if value > 0 else 5
+    except ValueError:
+        return 5
+
+
+def _connect(database_url: str):
+    return psycopg.connect(
+        database_url,
+        row_factory=dict_row,
+        connect_timeout=_db_connect_timeout(),
+    )
+
+
 def get_conn():
     """Open a dict-row connection so query results stay self-describing."""
     database_url = os.getenv("DATABASE_URL")
     if not database_url:
         raise RuntimeError("DATABASE_URL is required to connect to the database")
-    return psycopg.connect(database_url, row_factory=dict_row)
+    return _connect(database_url)
 
 
 def get_mcp_conn():
@@ -19,7 +35,7 @@ def get_mcp_conn():
     database_url = os.getenv("MCP_DATABASE_URL")
     if not database_url:
         raise RuntimeError("MCP_DATABASE_URL is required for MCP tools")
-    return psycopg.connect(database_url, row_factory=dict_row)
+    return _connect(database_url)
 
 
 def init_db():

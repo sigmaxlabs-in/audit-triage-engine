@@ -14,6 +14,7 @@ lock/retention; the verifier must also be given the signing key
 (``AUDIT_SIGNING_KEY``) to authenticate signatures.
 """
 
+import base64
 import contextlib
 import datetime
 import fcntl
@@ -192,6 +193,10 @@ class S3AuditSink:
         url = self._bucket_url(key)
         headers = self._auth_headers("PUT", url, payload)
         headers["Content-Type"] = "application/json"
+        # S3 Object Lock requires a checksum header for retained uploads.
+        headers["Content-MD5"] = base64.b64encode(
+            hashlib.md5(payload, usedforsecurity=False).digest()
+        ).decode()
         resp = httpx.put(url, content=payload, headers=headers, timeout=30.0)
         if resp.status_code not in (200, 201, 204):
             raise RuntimeError(f"S3 upload failed: HTTP {resp.status_code}: {resp.text[:200]}")

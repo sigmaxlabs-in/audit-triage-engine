@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-27 — Production hardening increment
+- Added S3 Object Lock `Content-MD5` checksum header, offset pagination (`offset`/`next_offset`/`has_more`), optional Redis per-client rate limit (`RATE_LIMIT_PER_MINUTE`), structured JSON logging with request correlation fields, HTTP request latency histogram + `TriageApiP95LatencyHigh` alert, explicit DB/Redis timeouts, and Caddy zstd/gzip compression.
+- Added tests for pagination, S3 checksum, rate limiting, timeouts, and observability; updated prod-sim/offline verification.
+- Added hosted Render vs AWS infrastructure spec and 32-point production-readiness checklist audit under `docs/designs/`.
+
 ## 2026-12-25 — Production-profile simulation and pilot-lite
 - Added isolated `audit-prod-sim` stack: Caddy TLS, Keycloak OIDC realm template with MFA attribute mapper, WORM/anchor volumes, generated gitignored secrets, and `scripts/prod_sim_up/down/verify.sh`.
 - Added alert-sink webhook receiver, Alertmanager wiring, DB backup/restore verification, and operations/data-handling runbooks.
