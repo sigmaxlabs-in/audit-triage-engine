@@ -29,6 +29,7 @@ from app.agent import (
 )
 from app.db import get_conn, log_audit_event
 from app.heartbeat import WORKER_HEARTBEAT_KEY
+from app.logging_utils import configure_logging
 from app.rag import current_sop_version
 from app.metrics import (
     llm_validation_retries_total,
@@ -41,6 +42,7 @@ from app.metrics import (
 )
 
 logger = logging.getLogger(__name__)
+configure_logging()
 
 TRIAGE_QUEUE_KEY = "triage_queue"
 PROCESSING_QUEUE_KEY = "triage_processing"
@@ -743,10 +745,6 @@ def process_ticket(ticket_id: uuid.UUID) -> None:
 def run_worker():
     """Consume tickets continuously and replace global r after Redis ConnectionError."""
     global r
-    logging.basicConfig(
-        level=logging.INFO,
-        format='{"timestamp": "%(asctime)s", "level": "%(levelname)s", "logger": "%(name)s", "message": %(message)s}',
-    )
     # Start Prometheus metrics HTTP server on port 9100
     start_http_server(9100)
     last_recovery_sweep = 0.0

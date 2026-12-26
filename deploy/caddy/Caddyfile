@@ -9,5 +9,6 @@ http://localhost:80 {
 
 https://localhost:443 {
     tls internal
+    encode zstd gzip
     reverse_proxy api:8000
 }

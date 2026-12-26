@@ -36,7 +36,10 @@ def _get_redis() -> Optional[redis.Redis]:
     """Best-effort Redis client for token revocation checks. Returns None if unavailable."""
     try:
         r = redis.Redis.from_url(
-            os.getenv("REDIS_URL", "redis://redis:6379/0"), decode_responses=True
+            os.getenv("REDIS_URL", "redis://redis:6379/0"),
+            decode_responses=True,
+            socket_connect_timeout=2,
+            socket_timeout=2,
         )
         r.ping()
         return r

@@ -32,6 +32,9 @@ from app.audit_export import AuditExportResponse, export_audit_endpoint
 from app.agent import VALID_TRANSITIONS
 from app.db import get_conn, init_db, log_audit_event
 from app.heartbeat import worker_heartbeat_status
+from app.logging_utils import configure_logging
+from app.metrics import http_request_duration_seconds
+from app.rate_limit import current_window_key, is_rate_limited
 from app.queue import (
     claim_ticket,
     clear_claim,
@@ -60,15 +63,22 @@ assert "EXECUTED" in VALID_TRANSITIONS["PENDING_APPROVAL"], "FSM missing PENDING
 assert "REJECTED" in VALID_TRANSITIONS["PENDING_APPROVAL"], "FSM missing PENDING_APPROVAL -> REJECTED"
 
 logger = logging.getLogger(__name__)
-logging.basicConfig(
-    level=logging.INFO,
-    format='{"timestamp": "%(asctime)s", "level": "%(levelname)s", "logger": "%(name)s", "message": %(message)s}',
-)
+configure_logging()
 
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        value = float(os.getenv(name, str(default)).strip() or default)
+        return value if value > 0 else default
+    except ValueError:
+        return default
 
 
 redis_client = redis.Redis.from_url(
-    os.getenv("REDIS_URL", "redis://redis:6379/0")
+    os.getenv("REDIS_URL", "redis://redis:6379/0"),
+    socket_connect_timeout=_env_float("REDIS_CONNECT_TIMEOUT_SECONDS", 5.0),
+    socket_timeout=_env_float("REDIS_SOCKET_TIMEOUT_SECONDS", 5.0),
 )
 
 
@@ -201,11 +211,66 @@ async def console_access_gate(request: Request, call_next):
 
 
 @app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    if request.url.path in {"/health", "/metrics"}:
+        return await call_next(request)
+    try:
+        limit = int(os.getenv("RATE_LIMIT_PER_MINUTE", "0").strip() or "0")
+    except ValueError:
+        limit = 0
+    if limit > 0:
+        identity = request.client.host if request.client else "unknown"
+        key = current_window_key("ratelimit", identity)
+        if is_rate_limited(redis_client, key, limit):
+            return Response(
+                "Rate limit exceeded",
+                status_code=429,
+                headers={"Retry-After": "60"},
+            )
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def correlation_id_middleware(request: Request, call_next):
-    """Attach a correlation ID to every request for structured tracing."""
+    """Attach a correlation ID and log bounded HTTP latency fields."""
     correlation_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
     request.state.correlation_id = correlation_id
-    response = await call_next(request)
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        duration = time.perf_counter() - started
+        http_request_duration_seconds.labels(
+            method=request.method, route="unmatched", status="500"
+        ).observe(duration)
+        logger.exception(
+            "http_request",
+            extra={
+                "event": "http_request",
+                "request_id": correlation_id,
+                "method": request.method,
+                "route": "unmatched",
+                "status": 500,
+                "duration_ms": round(duration * 1000, 2),
+            },
+        )
+        raise
+    duration = time.perf_counter() - started
+    route = getattr(request.scope.get("route"), "path", "unmatched")
+    http_request_duration_seconds.labels(
+        method=request.method, route=route, status=str(response.status_code)
+    ).observe(duration)
+    logger.info(
+        "http_request",
+        extra={
+            "event": "http_request",
+            "request_id": correlation_id,
+            "method": request.method,
+            "route": route,
+            "status": response.status_code,
+            "duration_ms": round(duration * 1000, 2),
+        },
+    )
     response.headers["X-Request-ID"] = correlation_id
     return response
 
@@ -455,6 +520,7 @@ def list_tickets(
     min_age_seconds: int | None = Query(default=None, ge=0, le=31536000),
     sort: Literal["newest", "oldest", "severity"] = Query(default="newest"),
     limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
     _role: str = Depends(get_current_role),
 ):
     reason_filter = reason.strip() if isinstance(reason, str) and reason.strip() else None
@@ -476,7 +542,7 @@ def list_tickets(
                       OR created_at <= NOW() - (%s * INTERVAL '1 second')
                   )
                 ORDER BY {order_clause}
-                LIMIT %s
+                LIMIT %s OFFSET %s
                 """,
                 (
                     status,
@@ -486,6 +552,7 @@ def list_tickets(
                     min_age_seconds,
                     min_age_seconds,
                     limit,
+                    offset,
                 ),
             )
             rows = cur.fetchall()
@@ -536,10 +603,14 @@ def list_tickets(
             }
         )
 
+    has_more = len(tickets) == limit
     return {
         "tickets": tickets,
         "count": len(tickets),
         "limit": limit,
+        "offset": offset,
+        "next_offset": offset + limit if has_more else None,
+        "has_more": has_more,
         "status": status,
         "reason": reason_filter,
         "min_age_seconds": min_age_seconds,

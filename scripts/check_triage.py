@@ -2455,7 +2455,7 @@ def check_cloud_audit_sinks():
     from app.audit_export import (
         AuditBundle, S3AuditSink, GcsAuditSink, build_audit_sink, _object_key
     )
-    import hashlib, hmac
+    import base64, hashlib, hmac
 
     bundle = AuditBundle(
         ticket_id="t1", ticket={}, audit_events=[], exported_at=1700000000.0,
@@ -2479,6 +2479,9 @@ def check_cloud_audit_sinks():
         assert headers["Authorization"].startswith("AWS4-HMAC-SHA256 Credential=AKIA_TEST/")
         assert "SignedHeaders=host;x-amz-content-sha256;x-amz-date" in headers["Authorization"]
         assert headers["X-Amz-Content-Sha256"] == hashlib.sha256(payload).hexdigest()
+        assert headers["Content-MD5"] == base64.b64encode(
+            hashlib.md5(payload, usedforsecurity=False).digest()
+        ).decode()
 
         # Deterministic SigV4 check against independently computed canonical request
         fixed = datetime(2026, 12, 19, 12, 0, 0, tzinfo=timezone.utc)
@@ -3060,10 +3063,12 @@ def check_list_tickets_route_exists():
     dep_names = [d.call.__name__ for d in route.dependant.dependencies if d.call]
     assert "get_current_role" in dep_names, f"list route missing get_current_role: {dep_names}"
     sig = inspect.signature(list_tickets)
-    for param in ("status", "reason", "min_age_seconds", "sort", "limit"):
+    for param in ("status", "reason", "min_age_seconds", "sort", "limit", "offset"):
         assert param in sig.parameters, f"list route missing {param} param"
     source = inspect.getsource(list_tickets)
     assert "ge=1, le=100" in source, "list route limit not bounded 1..100"
+    assert "ge=0, le=1_000_000" in source, "list route offset not bounded"
+    assert "next_offset" in source and "has_more" in source, "pagination fields missing"
     assert set(TICKET_ORDER_CLAUSES) == {"newest", "oldest", "severity"}
     assert "created_at DESC" in TICKET_ORDER_CLAUSES["newest"]
     assert "created_at ASC" in TICKET_ORDER_CLAUSES["oldest"]
@@ -3096,16 +3101,21 @@ def check_list_tickets_route_exists():
             min_age_seconds=10,
             sort="severity",
             limit=5,
+            offset=0,
             _role="submitter",
         )
     assert response["sort"] == "severity"
     assert response["reason"] == "high"
+    assert response["offset"] == 0
+    assert response["next_offset"] is None
+    assert response["has_more"] is False
     assert response["tickets"][0]["routing_reason"] == "high_severity;missing_citation"
     assert response["tickets"][0]["age_seconds"] >= 44
     sql, params = fake_cursor.execute.call_args.args
     assert "ILIKE" in sql and "ORDER BY" in sql and "CASE" in sql
-    assert params == ("PENDING_APPROVAL", "PENDING_APPROVAL", "high", "high", 10, 10, 5)
-    return "GET /v1/tickets supports auth, status/reason/min_age/sort/limit, and returns reason+age"
+    assert "OFFSET %s" in sql
+    assert params == ("PENDING_APPROVAL", "PENDING_APPROVAL", "high", "high", 10, 10, 5, 0)
+    return "GET /v1/tickets supports auth, filters, sort, limit/offset, and returns reason+age+pagination"
 
 
 def check_verified_approver_identity_and_attestation():
@@ -3814,6 +3824,7 @@ def check_mcp_readonly_role_setup():
             connect.assert_called_once_with(
                 "postgresql://mcp_ro:pw@db:5432/triage",
                 row_factory=dict_row,
+                connect_timeout=5,
             )
     return "MCP tools use MCP_DATABASE_URL; mcp_ro setup grants SELECT only on sop_chunks/tickets/sop_versions"
 
