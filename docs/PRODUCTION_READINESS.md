@@ -27,4 +27,4 @@
 | Real pilot / GxP validation | — | Not implemented | No customer data/pilot or third-party audit |
 
 ## Claim rule
-Only mark a capability “implemented” when the linked command/test exists and passes. Everything else is labelled local emulation, manual, or roadmap in README/PRODUCT/PILOT.
+Only mark a capability “implemented” when the linked command/test exists and passes. Everything else is labelled local emulation, manual, or not yet implemented in README/PRODUCT/PILOT.

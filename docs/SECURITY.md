@@ -1,6 +1,6 @@
 # Security overview
 
-This is a hardened local prototype, not a certification or third-party audited production system. See [`THREAT_MODEL.md`](THREAT_MODEL.md) for asset/threat detail and residual gaps.
+This is a hardened reference implementation, not a certification or third-party audited production system. See [`THREAT_MODEL.md`](THREAT_MODEL.md) for asset/threat detail and residual gaps.
 
 ## Implemented controls
 - **Authn/authz:** dev/test static per-user approver tokens; production (`ENV=prod|production`) requires OIDC JWTs (`aud`/`exp`/`iss`/`sub` required, per-validation JWKS freshness by default, revocation checked) and MFA for approver roles; static submitter/approver keys rejected.

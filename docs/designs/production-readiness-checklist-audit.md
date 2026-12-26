@@ -1,21 +1,21 @@
-# Production-readiness checklist audit (Instagram-reel 32 prompts)
+# Production-readiness checklist audit (32-point checklist)
 
-Status: assessment only (2026-12-27). Source is a generic Hindi/English reel: “Claude, mere app ko production ready bana do” with 32 prompts across fast / good-looking / secure / scalable / reliable. This document maps each prompt to the actual repository; it does not claim any item is implemented unless evidence exists.
+Status: reference assessment (2026-12-27). A generic 32-point checklist across fast / good-looking / secure / scalable / reliable is mapped to the actual repository; this document does not claim any item is implemented unless evidence exists.
 
 Rating legend:
 - **Implemented** — code/test exists and is exercised by local checks.
 - **Partial** — useful behavior exists but has a material gap.
-- **Gap** — not implemented; relevant to hosted/regulated pilot.
+- **Open** — not included in the current implementation; relevant to hosted/regulated pilot.
 - **N/A** — does not fit this application or should not be added naively.
 - **Harmful if naive** — sounds good generically but conflicts with audit/safety requirements here.
 
 ## Summary verdict
 
-The reel is a reasonable **generic web-app checklist**, not a production-readiness standard. It is strongest on basics (job queue, idempotency, API-key handling, SQL injection, integration tests, timeouts, backups). It misses the things that matter most in this project: **evidence integrity, fail-closed gates, audit trails, human approval, threat modeling, restore drills, deployment rollback, and honest limits**. Its closing advice (“secure + backups first, fast next, scale last”) is directionally right, but production readiness is evidence + operations, not a prompt checklist.
+The checklist is a reasonable **generic web-app checklist**, not a production-readiness standard. It is strongest on basics (job queue, idempotency, API-key handling, SQL injection, integration tests, timeouts, backups). It misses the things that matter most in this project: **evidence integrity, fail-closed gates, audit trails, human approval, threat modeling, restore drills, deployment rollback, and honest limits**. Its closing advice (“secure + backups first, fast next, scale last”) is directionally right, but production readiness is evidence + operations, not a prompt checklist.
 
 ## 32-point mapping
 
-| # | Reel prompt | Project status | Beneficial for this project? | Where the project stands / action |
+| # | Checklist prompt | Project status | Beneficial for this project? | Where the project stands / action |
 |---:|---|---|---|---|
 | 1 | Redis caching to make app fast | Partial / N/A for decisions | **Only with strict scope** | Redis is already used for queue, claims, revocation, heartbeat, notify retries/DLQ. There is no response/triage cache. Caching LLM decisions or ticket results across tickets is **harmful** for audit/evidence unless keyed by ticket + SOP version + model and still audited. Safe caching: JWKS (already optional TTL), SOP retrieval/embeddings keyed by corpus hash/filter, or Redis pipelining for claims. Do not cache approvals/audit responses. |
 | 2 | Debounce search box | N/A | No (for now) | Console has filters/refresh, not a type-ahead search box. If ticket search is added later, debounce + pagination. |
@@ -64,5 +64,5 @@ Implementation status after the 2026-12-27 hardening increment:
 
 1. **Done in code:** S3 Object Lock checksum header (`Content-MD5`), offset pagination + `next_offset`/`has_more`, optional Redis app rate limiter, structured JSON logging + request correlation/duration logs, HTTP p95 histogram + Prometheus alert, DB/Redis connect/socket timeouts, Caddy zstd/gzip compression.
 2. **Still infrastructure work:** managed-DB role creation check, cloud image build, hosted smoke script, automated backups/PITR + restore drill, deployment rollback/canary, direct-origin protection, live Object Lock bucket verification, static S3 credentials/task-role support.
-3. **Still code/roadmap:** OTel tracing and worker correlation/field logs; worker/LLM latency dashboard; cursor/keyset pagination and Redis claim batching; global API request/DB statement timeouts; stateful WORM/anchor remains the blocker for true horizontal API scaling.
+3. **Still open work:** OTel tracing and worker correlation/field logs; worker/LLM latency dashboard; cursor/keyset pagination and Redis claim batching; global API request/DB statement timeouts; stateful WORM/anchor remains the blocker for true horizontal API scaling.
 4. **Leave N/A/UI-polish items out** unless a concrete requirement appears: lazy images, WebP, skeleton loaders, optimistic approvals, Argon2 local passwords, cookies, page transitions.

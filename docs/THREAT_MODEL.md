@@ -1,6 +1,6 @@
 # Threat Model — Audit-Ready Agentic Intake & Triage Engine
 
-**Status:** local prototype threat model, updated 2026-12-23 (local readiness CLI/synthetic scale benchmark and read-only console **Proof & cases** Readiness card; prior PII precision allowlist, docs/CI reconciliation, Day 6 mock-mode CI and Day 7 SOP re-ingest CI workflow). This is an engineering working document, not a certification, penetration test, or compliance attestation. No customer pilot or third-party security assessment has run.
+**Status:** threat model for the reference implementation, updated 2026-12-27 (local readiness CLI, synthetic scale benchmark, read-only console **Proof & cases** card, PII precision allowlist, mock-mode CI, and SOP re-ingest CI workflow). This is an engineering document, not a certification, penetration test, or compliance attestation. No customer pilot or third-party security assessment has run.
 
 ## 1. System scope and assumptions
 
@@ -125,7 +125,7 @@ flowchart LR
 
 **Raw-ticket-at-rest decision**: raw ticket text remains in Postgres `tickets` (and in audit/evidence as designed) because approvers need it to act and the audit trail needs it; PII masking is applied only to outbound LLM payload copies. There is no retention/deletion policy or field-level encryption. **Future hardening**: add a structured identifier field to the ticket schema (never serialized to the prompt) so exposure is limited to free text only, and replace regex prose detection with a calibrated NER/allowlist approach.
 
-## 6. Explicit gaps / not implemented
+## 6. Explicit gaps and non-goals
 
 - OIDC/SSO, MFA, verified subject claims, token rotation/revocation automation, e-signature, two-person approval policy.
 - Queue assignment/fair distribution and reviewer notifications/SLA escalation; real Alertmanager paging receiver/on-call routing (compose includes an Alertmanager service routed to a local alert-sink webhook; optional approval-notification webhook exists but no external email/Slack adapter).
