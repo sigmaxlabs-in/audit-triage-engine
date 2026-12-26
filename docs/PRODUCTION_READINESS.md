@@ -21,6 +21,7 @@
 | Downstream execution | `docs/MANUAL_EXECUTION.md` | Manual procedure only | No automatic execution adapter (intentional) |
 | Branch protection / CI | `docs/BRANCH_PROTECTION.md`, GitHub Actions green | Enabled | Admin bypass allowed (`enforce_admins=false`) |
 | Retention/deletion policy | `docs/DATA_HANDLING.md` | Documented gap | No deletion automation |
+| Free public demo tunnel | `scripts/demo_public_up.sh`, `scripts/tunnel_up.sh`, `docs/DEMO_TUNNEL.md`; `tests/test_demo_tunnel.py` | Implemented (local + Cloudflare Quick Tunnel) | Temporary random URL; laptop must stay awake; demo mode uses mock/static demo keys, not production auth |
 | Hosted public deployment | — | Not implemented | Requires cloud account/domain/TLS/access control |
 | 10M scale / load test | — | Not implemented | Local 1,000-chunk synthetic readiness only |
 | Real pilot / GxP validation | — | Not implemented | No customer data/pilot or third-party audit |
