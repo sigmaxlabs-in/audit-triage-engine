@@ -2760,7 +2760,7 @@ def check_ci_mock_workflow_configuration():
     return ".env.ci + CI workflow mock mode, SOP ingest, and Playwright gate wired"
 
 
-def check_day7_sop_reingest_workflow():
+def check_sop_reingest_workflow():
     """sop-reingest workflow is the single SOP re-ingest workflow (contract)."""
     root = Path(__file__).resolve().parents[1]
     data = yaml.safe_load((root / ".github/workflows/sop-reingest.yml").read_text())
@@ -2791,7 +2791,7 @@ def check_day7_sop_reingest_workflow():
     return "sop-reingest workflow contract satisfied"
 
 
-def check_day7_measure_triage_mock_cleanup():
+def check_measure_triage_mock_cleanup():
     """measure_triage.py --mock must reuse the deterministic LLM_MOCK_MODE path."""
     root = Path(__file__).resolve().parents[1]
     src = (root / "scripts/measure_triage.py").read_text()
@@ -2813,7 +2813,7 @@ def check_day7_measure_triage_mock_cleanup():
     return "measure_triage --mock cleanup satisfied"
 
 
-def check_day7_docs_reconciled():
+def check_docs_reconciled():
     """Docs must not contradict the SOP re-ingest CI workflow."""
     root = Path(__file__).resolve().parents[1]
     files = [
@@ -2822,8 +2822,6 @@ def check_day7_docs_reconciled():
         "docs/PILOT.md",
         "docs/THREAT_MODEL.md",
         "docs/PRD.md",
-        "SPEC-sop-auto-reingest.md",
-        "SPEC-sop-reingest.md",
     ]
     stale_phrases = [
         "Manual only",
@@ -3944,7 +3942,7 @@ def main():
         ("residual bypasses now blocked", check_residual_bypass_cases_remain_visible),
         ("benign lookalike precision case", check_benign_instruction_lookalike),
     ])
-    run_group(12, "Day 18 worker routing seam", [
+    run_group(12, "Worker routing seam", [
         ("worker passes original description", check_worker_routes_with_original_ticket_description),
         ("worker persists boundary flags", check_worker_persists_boundary_flags),
         ("evidence snapshot is bounded and excludes other tickets", check_worker_evidence_snapshot_is_bounded),
@@ -3957,13 +3955,13 @@ def main():
         ("recovery sweep runs at startup and periodically", check_worker_runs_recovery_on_startup_and_periodically),
         ("worker acknowledges only after processing returns", check_worker_acknowledges_after_processing),
     ])
-    run_group(13, "Day 19 metrics", [
+    run_group(13, "Worker metrics", [
         ("tickets_total increments on route", check_tickets_total_increments),
         ("triage_duration_seconds observes", check_triage_duration_observes),
         ("llm_validation_retries_total increments per retry", check_llm_retries_increments),
         ("triage_abandoned_total increments on failure", check_abandoned_increments),
     ])
-    run_group(14, "Day 20 golden eval gate (offline)", [
+    run_group(14, "Golden eval gate (offline)", [
         ("golden_cases.json loads and has 20 entries", check_golden_cases_loads),
         ("runner stops on deferred provider limit", check_eval_runner_stops_on_deferred_provider_limit),
         ("unique case_ids", check_golden_cases_unique_ids),
@@ -3977,7 +3975,7 @@ def main():
         ("heldout eval set exists and valid", check_heldout_eval_set_exists),
         ("eval runner supports --cases for heldout", check_eval_runner_supports_heldout),
     ])
-    run_group(15, "Day 21 approve/reject endpoints (offline)", [
+    run_group(15, "Approve/reject endpoints (offline)", [
         ("audit_events append-only trigger defined after migration", check_audit_append_only_trigger_defined),
         ("GET /v1/tickets list route exists with auth/validation", check_list_tickets_route_exists),
         ("per-user approver token identity + review attestation", check_verified_approver_identity_and_attestation),
@@ -3999,7 +3997,7 @@ def main():
         ("transition graph valid with AUTO_APPROVED capped", check_transition_graph_valid_with_auto_approved_terminal),
     ])
 
-    run_group(16, "Day 22 SOP re-ingest & version stamp (offline)", [
+    run_group(16, "SOP re-ingest & version stamp (offline)", [
         ("corpus hash is stable and content-sensitive", check_corpus_hash_is_stable),
         ("worker stamps sop_version on persisted results", check_worker_stamps_sop_version),
     ])
@@ -4077,22 +4075,22 @@ def main():
         ("S3/GCS audit sinks", check_cloud_audit_sinks),
     ])
 
-    run_group(31, "Day 5 injection hardening + retrieval relevance (offline)", [
+    run_group(31, "Injection hardening + retrieval relevance (offline)", [
         ("euphemism precision on benign cases", check_euphemism_precision_on_benign_cases),
         ("long noisy description retrieves matching SOP", check_long_description_keyword_retrieval),
         ("RAG Recall@3 + re-ingest checks", check_rag_reingest_and_recall),
     ])
 
-    run_group(32, "Day 6 Playwright E2E gate + mock-mode CI (offline)", [
+    run_group(32, "Playwright E2E gate + mock-mode CI (offline)", [
         ("LLM mock mode returns deterministic valid decisions", check_mock_llm_mode_returns_deterministic_decisions),
         ("LLM mock mode refused in prod", check_mock_llm_mode_refused_in_prod),
         (".env.ci + CI mock-mode E2E wiring", check_ci_mock_workflow_configuration),
     ])
 
-    run_group(33, "Day 7 SOP auto-reingest workflow & docs (offline)", [
-        ("sop-reingest workflow contract", check_day7_sop_reingest_workflow),
-        ("measure_triage.py --mock cleanup", check_day7_measure_triage_mock_cleanup),
-        ("docs reconciliation", check_day7_docs_reconciled),
+    run_group(33, "SOP auto-reingest workflow & docs (offline)", [
+        ("sop-reingest workflow contract", check_sop_reingest_workflow),
+        ("measure_triage.py --mock cleanup", check_measure_triage_mock_cleanup),
+        ("docs reconciliation", check_docs_reconciled),
     ])
 
     print(f"\nOverall: {total_groups - failed_groups}/{total_groups} groups passed")

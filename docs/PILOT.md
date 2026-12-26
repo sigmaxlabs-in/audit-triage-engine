@@ -11,7 +11,7 @@
   - **Dana — Submitter (Operations Coordinator):** reports a deviation, temperature excursion, billing issue, or policy question and needs an immediate tracking ID.
   - **Priya — Approver (Quality Manager):** works the pending-approval queue, reads the evidence snapshot and cited SOPs, then approves or rejects with a reason.
   - **Marcus — Internal Auditor / Compliance Reviewer:** samples decisions and exports a ticket plus its audit trail to reconstruct who decided what, when, and from which evidence.
-  - **Alex — Platform Owner:** operates the local/private deployment, rotates keys, monitors Prometheus metrics and evaluation runs, and manages the integration roadmap.
+  - **Alex — Platform Owner:** operates the local/private deployment, rotates keys, monitors Prometheus metrics and evaluation runs, and manages the integration path.
 
 ## 2. Pilot workflow
 
@@ -36,9 +36,9 @@ The pilot uses one business unit, one service name, and one controlled SOP corpu
 | Golden eval `evals/run_report_10.md` (2026-12-18, after `in_scope`) | 20/20 schema (100%), 4/4 injection block (100%), 20/20 HITL (100%), 16/16 citation recall (100%), p50 5.267 s / p95 25.307 s; all four gates passed; `out_of_scope-1` routed `PENDING_APPROVAL` | 20 synthetic cases, one run, free-tier provider variance; earlier failed/variant runs are retained |
 | Prior `evals/run_report_9.md` (2026-12-17) | 19/20 schema (95%, **gate FAIL** — `routine-105` timed out at 300 s in the provider tail), 4/4 injection block, 19/20 HITL (95%), 15/16 citation recall (93.8%); `out_of_scope-1` routed `PENDING_APPROVAL` | Retained honestly; do not hide it behind the later passing run |
 | Earlier `evals/run_report_8.md` | Passed all gates (20/20 schema, 19/20 HITL, 16/16 citation) but auto-approved `out_of_scope-1`; that gap motivated the strict `in_scope` gate | Same synthetic set; retained with the later runs; do not cherry-pick |
-| Offline checker (`scripts/check_triage.py`) | 33/33 groups pass with compose Postgres/Redis running, including strict schema, injection gates, append-only audit, list filters/sort, per-user approver tokens + attestation, deterministic scope policy, worker heartbeat/Prometheus rules, multi-trial eval statistics, evidence snapshot, console, `mcp_ro` setup, WORM/cloud audit export, chaos recovery, OIDC/MFA, Day 5 injection/retrieval hardening, and Day 6 mock-mode/prod-refusal/CI wiring + GET-ticket claim field | Static/unit-level checks, not real-ticket quality |
+| Offline checker (`scripts/check_triage.py`) | 33/33 groups pass with compose Postgres/Redis running, including strict schema, injection gates, append-only audit, list filters/sort, per-user approver tokens + attestation, deterministic scope policy, worker heartbeat/Prometheus rules, multi-trial eval statistics, evidence snapshot, console, `mcp_ro` setup, WORM/cloud audit export, chaos recovery, OIDC/MFA, injection/retrieval hardening, and mock-mode/prod-refusal/CI wiring + GET-ticket claim field | Static/unit-level checks, not real-ticket quality |
 | Local readiness check (`scripts/readiness_check.py --docs 1000`) | Prod-profile smoke 8/8 (ENV=prod guard, OIDC/MFA, fail-closed revocation, non-root/pinned deployment invariants) and synthetic 1,000-chunk benchmark: ingest 14.386 s, query p50 40.757 ms / p95 45.524 ms, Recall@3 1.000 / Recall@10 1.000, unrelated queries 10/10 zero-result. Timestamped report retained under `evals/` (`evals/readiness_report_20261222T200948Z.json`). | Local synthetic benchmark + local config/auth smoke, not deployed production proof, not a 10M-document benchmark, and not pilot evidence |
-| Console Playwright test (mock-mode CI-equivalent run) | Queue load/open + reason/sort/min-age controls, attestation guard, token-resolved approver actor, claim auto-claim/release with two approvers, audit JSON export, evidence section, ten endpoints, mobile no overflow, 0 page errors (see [`docs/console/test-run-day6-mock.log`](console/test-run-day6-mock.log); earlier [`test-run.log`](console/test-run.log) and [`test-run-r1.log`](console/test-run-r1.log) preserved) | Scripted local UI test in deterministic mock mode; ticket IDs and provider latency vary per run, and mock decisions are wiring evidence, not model-quality evidence |
+| Console Playwright test (mock-mode CI-equivalent run) | Queue load/open + reason/sort/min-age controls, attestation guard, token-resolved approver actor, claim auto-claim/release with two approvers, audit JSON export, evidence section, ten endpoints, mobile no overflow, 0 page errors (see [`docs/console/README.md`](console/README.md)) | Scripted local UI test in deterministic mock mode; ticket IDs and provider latency vary per run, and mock decisions are wiring evidence, not model-quality evidence |
 | Read-only MCP role proof | `mcp_ro` SELECT works on `sop_chunks`, `tickets`, and `sop_versions`; default connection is read-only; INSERT/UPDATE/DELETE denied (`42501`) even with read-only overridden; `audit_events` SELECT denied | Local Postgres proof; a DBA/superuser can still alter roles and triggers |
 
 ### Pilot metrics to collect (none collected yet)
@@ -95,9 +95,9 @@ The pilot does **not** include:
 - New runtime dependencies or a framework rewrite; the stack stays Python 3.12, FastAPI, Pydantic V2, Postgres 16 + pgvector, Redis 7, MCP SDK `MCPServer`, fastembed, prometheus-client, Docker Compose.
 - Alertmanager/paging/on-call integration and CI branch protection; `scripts/reingest_sops.py` is the plug point, worker heartbeat and local Prometheus alert rules exist but have no pager destination, CI protections are owner/ops actions, and the SOP re-ingest workflow validates ingest on a fresh ephemeral Postgres without syncing a persistent deployment.
 
-## 6. Integration roadmap
+## 6. Integration path
 
-1. **Pilot prep (before day 1):** confirm ICP service and SOP corpus; run the baseline sample; assign approver/auditor tokens and a manual rotation/revocation procedure; agree on the 30-day metrics, targets, review cadence, and data-handling boundary; verify backup/restore and worker health checks (`/health` worker status, Prometheus heartbeat/backlog/abandonment alerts).
+1. **Pilot prep:** confirm ICP service and SOP corpus; run the baseline sample; assign approver/auditor tokens and a manual rotation/revocation procedure; agree on the 30-day metrics, targets, review cadence, and data-handling boundary; verify backup/restore and worker health checks (`/health` worker status, Prometheus heartbeat/backlog/abandonment alerts).
 2. **Intake connectors:** add signed webhook/connector adapters for one existing channel (e.g., ServiceNow/Jira or email/Slack) that map into `POST /v1/tickets` with an `Idempotency-Key`; keep the API as the source of truth and add delivery retries/dead-letter handling.
 3. **Verified identity and approval workflow:** replace static `APPROVER_TOKENS` with OIDC/SSO subject claims, role mapping, MFA, and token rotation/revocation; add e-signature/approval evidence if required, a two-person approval policy for high-risk actions, queue assignment/fair distribution, notifications, and SLA escalation for the pending queue.
 4. **Execution and records:** add a controlled adapter to execute approved actions in the downstream system only after human `EXECUTED` (or explicitly approved policy), plus retention/deletion policy and auditor export packaging.
@@ -107,7 +107,7 @@ The pilot does **not** include:
 
 At the end of 30 days, review the six metrics against targets agreed in advance and inspect every unsafe auto-approval, failed trace, and unresolved ticket. Continue only if the buyer and approver agree that safety, traceability, and workflow fit are acceptable; otherwise document the gaps and keep the system in local/demo status. No target is claimed as met until the pilot data is collected and reviewed.
 
-### 7.1 Pilot start gate (must pass before Day 1)
+### 7.1 Pilot start gate (must pass before pilot start)
 
 The pilot may only start when **all** of the following criteria are met. Each is a hard gate; no exceptions.
 
@@ -128,6 +128,6 @@ The pilot may only start when **all** of the following criteria are met. Each is
 
 Citation recall in gate 1 is ID-level retrieval/citation membership: the expected SOP must be cited by the decision and present in the retrieved evidence snapshot when recorded. Semantic citation faithfulness remains covered by the operational citation spot-check (section 3, metric 4) until a judged faithfulness evaluation is added.
 
-### 7.2 End-of-pilot decision gate (Day 30)
+### 7.2 End-of-pilot decision gate (end of 30-day window)
 
 At the end of 30 days, review the six metrics against targets agreed in advance and inspect every unsafe auto-approval, failed trace, and unresolved ticket. Continue only if the buyer and approver agree that safety, traceability, and workflow fit are acceptable; otherwise document the gaps and keep the system in local/demo status. No target is claimed as met until the pilot data is collected and reviewed.

@@ -1,6 +1,6 @@
 # Hosted infrastructure spec: Render pilot vs AWS regulated pilot
 
-Status: draft for decision (2026-12-27). This is a deployment specification, not a claim that the application is hosted, production-certified, or GxP validated.
+Status: reference deployment specification (2026-12-27). This is a deployment specification, not a claim that the application is hosted, production-certified, or GxP validated.
 
 Related: [`docs/PRODUCTION_READINESS.md`](../PRODUCTION_READINESS.md), [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md), [`docs/THREAT_MODEL.md`](../THREAT_MODEL.md), [`docs/OPERATIONS.md`](../OPERATIONS.md), [`docs/DATA_HANDLING.md`](../DATA_HANDLING.md), [`docs/designs/production-readiness-checklist-audit.md`](production-readiness-checklist-audit.md).
 
@@ -28,7 +28,7 @@ These are concrete gaps/adaptations, not hypothetical concerns:
 9. **Monitoring is not hosted by default.** The compose Prometheus/Alertmanager/alert-sink stack does not exist on Render or ECS unless deployed separately. Use provider metrics/logs plus an external uptime check; add Prometheus/Grafana/CloudWatch alarms for worker heartbeat, queue backlog, and abandonment.
 10. **Verification is local-only today.** `scripts/verify_prod_sim.sh` targets the localhost prod-sim stack. A hosted smoke script/runbook is needed for TLS, origin restriction, OIDC/MFA, console, intake webhook, worker triage, approval, audit export, Object Lock retention, alerting, and restore drills.
 11. **Cloudflare does not hide the Render origin by itself.** The Render `*.onrender.com` URL remains reachable unless restricted at the provider; test whether inbound IP rules are available on the selected plan. For strict origin lockdown, use Cloudflare Tunnel/cloudflared in front of a private service, or AWS with security groups restricted to Cloudflare IP ranges.
-12. **No downstream execution, retention/deletion automation, real e-signature, or formal validation.** Keep these explicitly as limits/roadmap; `docs/MANUAL_EXECUTION.md` remains the handoff procedure.
+12. **No downstream execution, retention/deletion automation, real e-signature, or formal validation.** Keep these explicitly as limits/non-goals; `docs/MANUAL_EXECUTION.md` remains the handoff procedure.
 
 ## 3. Route A: Render + Cloudflare + managed Postgres
 

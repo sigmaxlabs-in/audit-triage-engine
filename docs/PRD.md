@@ -1,16 +1,15 @@
 # Audit-Ready Agentic Intake & Triage Engine
-## Zero-Jargon Beginner Build & Learn Handbook (Part 1 of 3: Strategy, Blueprint & Ubuntu Setup)
+## Product Requirements and System Blueprint
 
-* **Who this is for:** A beginner builder who wants to code every line themselves—without hunting through dozens of dense external docs—so you can explain *how* and *why* the system works in interviews.
-* **Daily Pace:** 28 Days @ 1 Hour/Day (15-min Plain-English Mini-Lesson -> 40-min Micro-Steps -> 5-min Check).
-* **Cost:** **$0** (Runs 100% locally on Ubuntu/Linux using Docker + free Groq & OpenRouter API tiers).
-* **Canonical Standards Locked:** `SOP-101` to `SOP-108`, `SOP-202`, and `SOP-303` · `BAAI/bge-small-en-v1.5` (384 dims) · MCP SDK `MCPServer` · `X-API-Key` · CI Eval Gate targets (`100%` Schema, `100%` Injection Block, `>=95%` HITL Routing, `>=90%` Citation Recall).
+* **Scope:** Audit-ready intake, grounded triage, human approval, and evidence export for regulated operational tickets.
+* **Runtime:** Local Docker Compose stack with FastAPI, a background worker, PostgreSQL 16 + pgvector, Redis 7, and Prometheus; optional free provider tiers and paid fallback.
+* **Canonical standards:** `SOP-101` to `SOP-108`, `SOP-202`, and `SOP-303` · `BAAI/bge-small-en-v1.5` (384 dims) · MCP SDK `MCPServer` · `X-API-Key` · CI eval gate targets (`100%` Schema, `100%` Injection Block, `>=95%` HITL Routing, `>=90%` Citation Recall).
 
 ---
 
-## 1. Plain-English Glossary (Every Technical Term Translated)
+## 1. System Components
 
-Before writing a single line of code, read this table once. Every "scary" engineering term in this project maps to an everyday tool you already understand:
+The core components and their roles:
 
 | Technical Term | Everyday Analogy | What It Actually Does in Our Project |
 | :--- | :--- | :--- |
@@ -22,7 +21,7 @@ Before writing a single line of code, read this table once. Every "scary" engine
 | **Idempotency Key** | **Duplicate-receipt blocker** | A unique ID sent by the caller (`Idempotency-Key: req-123`). If bad Wi-Fi makes them send the same ticket twice, we return the first ticket instead of creating a duplicate. |
 | **Redis Queue (`LPUSH` / `BLMOVE` / `LREM`)** | **Kitchen ticket spike** | The API drops the `ticket_id` into `triage_queue`; the worker atomically moves the oldest ID into `triage_processing` and acknowledges it only after processing returns. |
 | **Hybrid Search (`pgvector` + PostgreSQL full-text search)** | **Librarian using both Index + Meaning** | Combines exact keyword matching (finds `"SOP-202"` even if phrasing differs) with meaning matching (knows `"too warm"` means `"temperature excursion"`). |
-| **MCP SDK (`MCPServer`)** | **USB-C port for AI tools** | The prototype exposes three narrow, read-only tools (`search_sop_policy`, `get_service_sla_stats`, `check_duplicate_tickets`). They connect through `MCP_DATABASE_URL` using the SELECT-only `mcp_ro` role; API/worker keep `DATABASE_URL`. |
+| **MCP SDK (`MCPServer`)** | **USB-C port for AI tools** | The reference implementation exposes three narrow, read-only tools (`search_sop_policy`, `get_service_sla_stats`, `check_duplicate_tickets`). They connect through `MCP_DATABASE_URL` using the SELECT-only `mcp_ro` role; API/worker keep `DATABASE_URL`. |
 | **Finite State Machine (FSM)** | **Board game with strict arrows** | Forces every ticket along legal paths (`RECEIVED -> CONTEXT_GATHERED -> TRIAGED -> PENDING_APPROVAL/AUTO_APPROVED`). The AI cannot jump straight to `EXECUTED`. |
 | **Human-in-the-Loop (HITL)** | **Manager override key** | Approval routing implemented; `POST /v1/tickets/{id}/approve|reject` with per-user `APPROVER_TOKENS`, token-resolved actor identity, mandatory `reviewed_evidence: true` on approve, required reason on reject, audit trail, and 403/404/409/422 guards. High-risk/out-of-scope tickets route to `PENDING_APPROVAL` for human review. Static tokens are not SSO/MFA/e-signatures. |
 | **Prometheus (`GET /metrics`)** | **Car dashboard gauges** | Implemented: `tickets_total`, `triage_duration_seconds`, `llm_validation_retries_total`, `triage_abandoned_total`, `worker_heartbeat_timestamp_seconds`, `worker_queue_depth`, `worker_processing_depth`. Worker exposes `:9100`, API exposes `:8000/metrics`; `/health` reports worker freshness; local Prometheus rules alert on heartbeat/backlog/abandonment. |
@@ -30,7 +29,7 @@ Before writing a single line of code, read this table once. Every "scary" engine
 
 ---
 
-## 2. How a Ticket Moves Through Your System (Target Blueprint)
+## 2. Ticket Lifecycle
 
 The worker now gathers MCP context, runs bounded triage, persists the result, and routes through the deterministic gate with an audited reason. The deterministic scope policy (`app/scope.py`) allowlists six services and denies explicit administrative requests independent of the model. Approval endpoints (`POST /v1/tickets/{id}/approve|reject`), per-user approver tokens + attestation, metrics (`/metrics` on API, `:9100` on worker), worker heartbeat/Prometheus alerts, queue filters/sort, rate-limit deferral (honors `Retry-After`, 60 s default, three-attempt cap), and provider failover from Groq to free OpenRouter (`OPENROUTER_MODEL`, default `openrouter/free`; optional paid OpenAI-compatible fallback; metric `llm_provider_failovers_total`) are implemented.
 
@@ -70,7 +69,7 @@ The worker now gathers MCP context, runs bounded triage, persists the result, an
 
 ---
 
-## 3. Product & Functional Blueprint (PRD + FRD in Plain English)
+## 3. Product and Functional Requirements
 
 ### What Problem Are We Solving?
 In regulated companies (life sciences, healthcare, logistics, fintech), teams get dozens of daily operational issues and policy questions. Reviewing them by hand takes hours, while basic AI chatbots fail compliance checks because they **make up policy numbers**, **approve risky actions without asking**, and **leave no proof of what happened**.
@@ -91,85 +90,27 @@ Rules 3–5 are release criteria, not measured results; none has been measured y
 
 ---
 
-## 4. Ubuntu / Linux Zero-Cost Setup Guide (Do This Once Before Day 1)
-
-Open your Ubuntu terminal (`Ctrl + Alt + T`) and run these three setup blocks:
-
-### Step A: Install Git, Python Tools & Docker Engine
-```bash
-# 1. Update Ubuntu and install basic tools
-sudo apt update && sudo apt install -y git curl ca-certificates python3 python3-pip python3-venv
-
-# 2. Install Docker & Docker Compose
-curl -fsSL https://get.docker.com -o get-docker.sh
-sudo sh get-docker.sh
-rm get-docker.sh
-
-# 3. Allow your user to run Docker without typing 'sudo' every time
-sudo usermod -aG docker $USER
-# Tip: Log out of Ubuntu and log back in once so this group change applies everywhere!
-
-# 4. Confirm everything installed cleanly
-docker --version && docker compose version && python3 --version
-```
-
-### Step B: Get Your Two Free LLM API Keys ($0 Cost)
-1. **Primary Fast LLM (Groq):** Go to `console.groq.com`, sign up for a free account, create an API key, and save it as `GROQ_API_KEY` (we will use `openai/gpt-oss-120b`; verify availability with `GET /openai/v1/models`). When using `response_format=json_object`, include “JSON” in the messages.
-2. **Backup Provider (OpenRouter):** Create a free key at `openrouter.ai` and save it as `OPENROUTER_API_KEY`. When set, `call_llm` falls back to OpenRouter (`OPENROUTER_MODEL`, default `openrouter/free`) after any primary Groq failure. The primary call keeps the 5-second timeout; the fallback call uses `OPENROUTER_TIMEOUT_SECONDS` (default 20 s) because free OpenRouter models are slower. An optional paid OpenAI-compatible fallback (`PAID_LLM_API_URL`, `PAID_LLM_API_KEY`, `PAID_LLM_MODEL`, `PAID_LLM_TIMEOUT_SECONDS`) is tried only after both free providers fail and only when configured; when enabled, masked ticket/context data goes to that provider.
-
-### Step C: Create Your Project Folder & Empty Files
-```bash
-# Create project folders
-mkdir -p ~/projects/audit-triage-engine/{app,workers,docs/sops,evals,scripts}
-cd ~/projects/audit-triage-engine
-git init
-
-# Create empty Python & config files (you will fill these in day by day)
-touch docker-compose.yml Dockerfile requirements.txt .env .env.example README.md prometheus.yml
-touch app/__init__.py app/main.py app/auth.py app/db.py app/queue.py app/rag.py app/mcp_server.py app/agent.py app/metrics.py
-touch workers/__init__.py workers/triage_worker.py
-touch evals/golden_cases.json evals/run_evals.py
-
-# Tell Git never to upload your secret API keys
-printf ".env
-__pycache__/
-*.pyc
-.venv/
-" > .gitignore
-
-# Create your environment template
-cat << 'EOF' > .env.example
-DATABASE_URL=postgresql://postgres:postgres@db:5432/triage
-REDIS_URL=redis://redis:6379/0
-SUBMITTER_API_KEY=replace-with-local-submitter-key
-APPROVER_TOKENS=Priya:replace-with-long-random-token,Sam:replace-with-another-long-random-token
-GROQ_API_KEY=paste_your_groq_key_here
-OPENROUTER_API_KEY=paste_your_openrouter_key_here
-OPENROUTER_MODEL=openrouter/free
-# Optional paid OpenAI-compatible fallback after Groq and free OpenRouter fail
-# PAID_LLM_API_URL=https://api.openai.com/v1/chat/completions
-# PAID_LLM_API_KEY=paste_your_paid_key_here
-# PAID_LLM_MODEL=gpt-4.1-mini
-# PAID_LLM_TIMEOUT_SECONDS=20
-EOF
-
-cp .env.example .env
-```
-*(Open `.env` in any text editor and paste your actual `GROQ_API_KEY` and `OPENROUTER_API_KEY`.)*
-
 ---
 
-## 5. How to Use the Daily Roadmap (Part 2) Without Getting Stuck
-1. **Zero External Doc Hunting:** Every day in Part 2 starts with a **15-Minute Plain-English Mini-Lesson** that teaches you the exact concept and Python syntax patterns right on the page.
-2. **Write Every Line Yourself:** You will see exact function names, inputs, and step-by-step instructions—never copy-paste boilerplate—so you truly own the code.
-3. **The 15-Minute Rule:** If you hit a Python error or Docker issue and cannot solve it in 15 minutes, stop guessing and ask for a targeted diagnosis of that exact error message.
-* **All Plain-English Cheat Sheets:** https://nicnonac.com/guides/
-* **Day 1 (Docker Compose):** https://docs.docker.com/compose/
-* **Day 2 (Postgres & pgvector):** https://www.postgresql.org/docs/16/datatype.html · https://github.com/pgvector/pgvector
-* **Day 3–4 (FastAPI Headers & Dependencies):** https://fastapi.tiangolo.com/tutorial/header-params/ · https://fastapi.tiangolo.com/tutorial/dependencies/
-* **Day 5–7 (Redis Python Client):** https://redis.io/docs/latest/develop/connect/clients/python/
-* **Day 8–11 (Hybrid RAG & Postgres FTS):** https://github.com/pgvector/pgvector-python · https://www.postgresql.org/docs/16/textsearch-controls.html
-* **Day 12–14 (FastMCP & MCP Python SDK):** https://github.com/PrefectHQ/fastmcp · https://github.com/modelcontextprotocol/python-sdk
-* **Day 15–18 (Pydantic V2 Validators):** https://pydantic.dev/docs/validation/latest/concepts/validators/
-* **Day 19–21 (Prometheus Python Client):** https://github.com/prometheus/client_python
-* **Day 22–28 (GitHub Actions CI & AWS AIF-C01):** https://docs.github.com/en/actions/get-started/quickstart · https://aws.amazon.com/certification/certified-ai-practitioner/
+## 4. Local Setup and Reference Links
+
+Run the stack with Docker Compose:
+
+```bash
+scripts/demo_up.sh
+# or public synthetic demo:
+scripts/demo_public_up.sh
+```
+
+Manual environment setup, provider keys, and verification commands are documented in the [README](../README.md) and [docs/DEMO_TUNNEL.md](DEMO_TUNNEL.md).
+
+Reference documentation:
+
+* Docker Compose: https://docs.docker.com/compose/
+* PostgreSQL + pgvector: https://www.postgresql.org/docs/16/datatype.html · https://github.com/pgvector/pgvector
+* FastAPI dependencies: https://fastapi.tiangolo.com/tutorial/dependencies/
+* Redis Python client: https://redis.io/docs/latest/develop/connect/clients/python/
+* MCP Python SDK: https://github.com/modelcontextprotocol/python-sdk
+* Pydantic validators: https://pydantic.dev/docs/validation/latest/concepts/validators/
+* Prometheus Python client: https://github.com/prometheus/client_python
+* GitHub Actions: https://docs.github.com/en/actions/get-started/quickstart

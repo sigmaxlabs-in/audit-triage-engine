@@ -9,7 +9,7 @@ This engine is decision support. It does **not** execute downstream actions auto
 4. If the downstream action fails, do not rewrite audit history; open a follow-up incident record and use the runbook incident steps.
 
 ## Why no automatic adapter
-The local prototype intentionally avoids executing regulated actions without validated system-specific connectors, role approvals, and rollback controls. Any future execution adapter must:
+The reference implementation intentionally avoids executing regulated actions without validated system-specific connectors, role approvals, and rollback controls. Any future execution adapter must:
 - require human `EXECUTED` state and explicit per-system allowlist;
 - carry idempotency keys and bounded retries;
 - audit request/response metadata without storing secrets;

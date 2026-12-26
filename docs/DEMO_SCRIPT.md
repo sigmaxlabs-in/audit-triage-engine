@@ -37,7 +37,7 @@ Real local IdP (Keycloak): `docker compose -f docker-compose.yml -f docker-compo
 - `AUTO_APPROVED` is a terminal decision state; only human approval moves a ticket to `EXECUTED`.
 
 ## Honest limits to say out loud
-- Local prototype, not production or compliance-certified; no customer pilot yet.
+- Reference implementation, not production or compliance-certified; no customer pilot yet.
 - Evaluated on synthetic golden/held-out cases; live-provider quality varies and real-provider held-out evaluation is a manual pre-release gate.
 - Static per-user bearer tokens are dev/test only; production requires OIDC/MFA configuration and rejects static submitter/approver API keys.
 - `/console` is an unauthenticated local demo; do not expose it publicly without an access gate.
